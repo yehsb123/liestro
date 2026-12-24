@@ -1,0 +1,24 @@
+# Whatever is not listed here is sent to the build and may end up in an image.
+.git
+.github
+.claude
+.claude-task-*.md
+.particle-harness.md
+docs
+
+**/node_modules
+**/.turbo
+**/.next
+**/dist
+**/out
+**/coverage
+**/test-results
+**/playwright-report
+**/*.tsbuildinfo
+**/*.log
+
+# Credentials stay out of images. They are given to a container when it starts.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

@@ -1,0 +1,86 @@
+import type { KeyObject } from "node:crypto";
+import { z } from "zod";
+import { Identifier, IsoTimestamp, SessionId } from "@particle/contracts";
+import type { ServerActionKind } from "./actions";
+import { Sha256, canonicalJson, macMatches, macOf } from "./digest";
+import { WorkerSpec, workerSpec, type WorkerProfile } from "./worker-isolation";
+
+/** How long a look at a running container is believed. */
+export const MAX_ISOLATION_PROOF_TTL_MS = 5 * 60 * 1_000;
+
+/**
+ * What the `ServerHost` read back from the container it started. It has to come from inspecting
+ * the running container, not from the spec it meant to start. `DockerSandboxHost` does that.
+ */
+export const IsolationReport = z
+  .object({
+    workerId: Identifier,
+    sessionId: SessionId,
+    /** the one tool installed in this worker */
+    tool: Identifier,
+    spec: WorkerSpec,
+    observedAt: IsoTimestamp,
+    expiresAt: IsoTimestamp,
+  })
+  .strict();
+export type IsolationReport = z.infer<typeof IsolationReport>;
+
+export const IsolationProof = z.object({ report: IsolationReport, mac: Sha256 }).strict();
+export type IsolationProof = z.infer<typeof IsolationProof>;
+
+const PURPOSE = "doom.isolation.v1";
+
+export function signIsolation(report: IsolationReport, key: KeyObject): IsolationProof {
+  return { report, mac: macOf(PURPOSE, report, key) };
+}
+
+/** Where each action has to run. Memory has no worker of its own yet, so it cannot run for real. */
+const PROFILE_OF: Record<ServerActionKind, WorkerProfile | undefined> = {
+  "file.read": "code",
+  "file.write": "code",
+  "file.delete": "code",
+  "memory.search": undefined,
+  "memory.save": undefined,
+  "browser.read": "browser",
+  "browser.open": "browser",
+  "browser.click": "browser",
+  "browser.fill": "browser",
+  "browser.fill_credential": "browser",
+  "desktop.read": "desktop",
+  "desktop.click": "desktop",
+  "desktop.click_at": "desktop",
+  "desktop.type": "desktop",
+  "code.run": "code",
+  "space.create": "space",
+  "space.publish": "space",
+  "space.delete": "space",
+};
+
+export function profileOf(kind: ServerActionKind): WorkerProfile | undefined {
+  return PROFILE_OF[kind];
+}
+
+/**
+ * The report, if the host signed it and the worker is isolated the way this session and this
+ * action need. `WorkerSpec` alone would let through a volume that belongs to the database or
+ * another session, so the spec has to equal the one this package works out.
+ */
+export function openIsolationProof(
+  proof: unknown,
+  need: { key: KeyObject; sessionId: string; action: ServerActionKind; now: string },
+): IsolationReport | undefined {
+  const parsed = IsolationProof.safeParse(proof);
+  if (!parsed.success) return undefined;
+  const { report, mac } = parsed.data;
+  if (!macMatches(mac, PURPOSE, report, need.key)) return undefined;
+  const profile = PROFILE_OF[need.action];
+  if (report.sessionId !== need.sessionId || profile === undefined || report.spec.profile !== profile) return undefined;
+
+  const from = Date.parse(report.observedAt);
+  const until = Date.parse(report.expiresAt);
+  const at = Date.parse(need.now);
+  if (!(from <= at && at < until) || until - from > MAX_ISOLATION_PROOF_TTL_MS) return undefined;
+
+  const wanted = workerSpec({ profile, image: report.spec.image, sessionId: need.sessionId });
+  return canonicalJson(report.spec) === canonicalJson(wanted) ? report : undefined;
+}
