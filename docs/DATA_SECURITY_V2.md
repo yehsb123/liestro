@@ -18,7 +18,7 @@
 | 감사 기록 | 해시 체인, 검증 함수, 서명한 확인점 (`audit-chain.ts`), Postgres 저장 (`server-store.ts`) | 확인점을 외부에 보관하는 작업 |
 | 브라우저 | Browser Plugin 계약과 실행 전 검사 (`browser-plugin.ts`) | Playwright 드라이버 |
 | Worker 격리 | 컨테이너 명세와 검증 (`worker-isolation.ts`), `code` 컨테이너 실행과 실물 대조 (`docker-sandbox.ts`, `docker-container.ts`), Docker가 없는 곳의 bubblewrap 실행 (`bwrap-sandbox.ts`), 둘 중 하나를 고르는 함수 (`sandbox.ts`) | 출구 프록시와 브라우저·데스크톱 컨테이너, 실제 환경 검증 |
-| 백업, 복원, 삭제, 내보내기 | 저장 영역 표 (`data-areas.ts`), 삭제 장부와 복원 계획 (`data-lifecycle.ts`) | 실제로 파일을 읽고 쓰는 구현 전부 |
+| 백업, 복원, 삭제, 내보내기 | 저장 영역 표 (`data-areas.ts`), 삭제 장부와 복원 계획 (`data-lifecycle.ts`), 백업과 복원 (`backup.ts`, `backup-file.ts`, 명령은 [`INSTALL_SERVER.md`](INSTALL_SERVER.md)) | 영역·사용자 단위 삭제, 내보내기, Docker 볼륨 백업, 실제 환경 검증 |
 
 ## 저장 영역과 소유권
 

@@ -2,6 +2,31 @@
 
 Updated at the end of each phase.
 
+## Connector workers, backup and restore, installing (2026-12-25): see ADR 0014
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm or node. The 329
+tests reported to pass before it have not been run again, and neither have the new ones.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm test:integration:bwrap   # has one new case, a connector that talks to a stand-in on this machine
+```
+
+- **No bubblewrap worker is known to have run on this machine.** The last results in
+  `packages/server-core/test-results/` are from 2026-12-24: 9 of 10 failed with `bwrap: loopback: Failed
+  RTM_NEWADDR: Operation not permitted`. That is the machine refusing user namespaces.
+  `docs/INSTALL_SERVER.md` has the likely remedy, which needs root and was not applied.
+- Written in `@particle/server-core`: `bwrap-connector.ts`, `backup-file.ts` and `backup.ts`, with two new
+  test files. `server-process.test.ts` got one more case. No earlier test case was changed.
+- Written in `@particle/persistence`: `backup-main.ts`, which has no test, and `state-folders.ts`, which
+  it shares with `server-main.ts`. The server now offers connectors when it runs on bubblewrap.
+- Written for installing: `scripts/liestro-init.mjs`, `deploy/liestro.service`, `deploy/apparmor-bwrap`.
+  None was tried.
+- Not there: a worker with Chromium in it, a WebRTC peer, Gmail's sign-in, export and erase, backups with
+  Docker. Running code a model wrote stays closed until the isolation above has passed here.
+
 ## Caching, TLS proxy, memory per person, web push and launch contracts (2026-12-25): see ADR 0013
 
 **Not verified, so not done.** The session that wrote this was not allowed to run pnpm. The 299 tests

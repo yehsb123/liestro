@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createSecretKey, randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { connect, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,14 +7,20 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  BwrapConnectorHost,
+  CONNECTOR_TOOL,
   DockerCli,
   DockerSandboxHost,
+  EncryptedSecretBroker,
+  InMemorySecretVault,
+  SecretValue,
   bwrapCandidate,
   cgroupLimits,
   dockerCandidate,
   memoryTool,
   reconcile,
   revokeAccess,
+  runConnector,
   selectSandbox,
   verifyAuditChain,
   workerSpec,
@@ -260,6 +266,59 @@ describe("a real bubblewrap worker", () => {
     expect(await world.run(sessionId, "words", tool)).toBe("ok");
     expect(world.outputs.get("words")).toBe(words.map((word) => `[${word}]`).join(""));
     expect(await fileOf(sessionId, "ran")).toBeUndefined();
+  });
+});
+
+describe("a real worker that calls a service outside", () => {
+  it("reaches the one host through its socket, and speaks TLS before it says anything else", async () => {
+    const sessionId = newSession();
+    const people = await world.openFor(sessionId);
+    const token = `token-${randomUUID()}`;
+    const key = createSecretKey(randomBytes(32));
+    const secrets = new EncryptedSecretBroker({
+      vault: new InMemorySecretVault(), keys: { currentId: "k", get: () => key },
+      sessions: world.store, clock: world.clock, authority: world.authority,
+    });
+    const scope = { tools: [CONNECTOR_TOOL], actions: ["connector.call" as const] };
+    const origins = ["https://api.github.com"];
+    await secrets.store({ ownerId: people.owner.id, ref: "github", origins, scope, value: new SecretValue(token) }, people.owner);
+
+    // stands in for GitHub: it notes the first thing it hears and hangs up, so nothing leaves this machine
+    const heard: Buffer[] = [];
+    const service = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.once("data", (data) => (heard.push(data), socket.destroy()));
+    });
+    try {
+      await listen(service, { port: 0, host: "127.0.0.1" });
+      const address = service.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      const dialled: string[] = [];
+      const connectors = new BwrapConnectorHost(world.sandboxes, {
+        resolve: async () => ["93.184.216.34"],
+        dial: (to) => (dialled.push(to), connect(port, "127.0.0.1")),
+      });
+      await connectors.check();
+      await people.ready("call", {
+        kind: "connector.call",
+        credentialRef: "github",
+        call: { op: "github.list_issues", repo: "acme/app" },
+      });
+      const run = { clock: world.clock, actor: people.system, authority: world.authority };
+      await runConnector(world.store, { connectors, secrets, saveOutput: async () => undefined }, sessionId, "call", run);
+
+      const said = Buffer.concat(heard);
+      evidence("a connector's first bytes", { dialled, record: said[0], bytes: said.length });
+      expect(dialled).toEqual(["93.184.216.34"]);
+      expect(said[0]).toBe(0x16); // a TLS handshake
+      expect(said.includes("api.github.com")).toBe(true);
+      expect(said.includes(token)).toBe(false);
+      // it hung up, so nobody can say whether the call took effect
+      expect(await world.task(sessionId, "call")).toMatchObject({ status: "failed", outcomeUnknown: true });
+      expect(await world.sandboxes.list()).toEqual([]);
+    } finally {
+      service.close();
+    }
   });
 });
 

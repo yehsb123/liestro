@@ -19,7 +19,7 @@ export type ConnectorAnswer = z.infer<typeof ConnectorAnswer>;
 
 /**
  * What sends the request from inside an isolated worker, through the egress proxy. It adds the
- * token as a bearer token, follows no redirect and logs neither. Nothing implements it yet.
+ * token as a bearer token, follows no redirect and logs neither. `BwrapConnectorHost` has one.
  */
 export interface ConnectorTransport {
   send(request: ConnectorRequest, token: SecretValue): Promise<unknown>;

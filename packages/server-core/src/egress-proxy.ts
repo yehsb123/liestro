@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { createServer, type Server } from "node:http";
-import { connect as connectTcp, isIPv4, type Socket } from "node:net";
+import { connect as connectTcp, createServer as createSocketServer, isIPv4, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { isPublicHost } from "./policy";
 
@@ -35,6 +35,56 @@ export async function decideEgress(authority: string, resolve: Resolve = resolve
   return addresses.every((a) => isIPv4(a) && isPublicHost(a)) ? { ok: true, address } : { ok: false, reason: "private" };
 }
 
+export type EgressOptions = { resolve?: Resolve; dial?: (address: string) => Socket };
+const dial443 = (address: string) => connectTcp({ host: address, port: 443 });
+
+/**
+ * A way out to port 443 of one host, as a socket file at `path`. It is narrower than the proxy below:
+ * whoever connects cannot say where to. The bytes are passed on unread, so it is up to the two ends
+ * to speak TLS. One connection at a time; a host that may not be reached ends it without a word.
+ */
+export async function openEgressTunnel(path: string, host: string, options: EgressOptions = {}): Promise<{ close(): Promise<void> }> {
+  const { resolve, dial = dial443 } = options;
+  const open = new Set<Socket>();
+  const server = createSocketServer((client) => {
+    open.add(client);
+    client.on("close", () => open.delete(client));
+    client.on("error", () => client.destroy());
+    decideEgress(`${host}:443`, resolve).then(
+      (decision) => {
+        if (client.destroyed) return;
+        if (!decision.ok) return void client.destroy();
+        const upstream = dial(decision.address);
+        open.add(upstream);
+        upstream.setTimeout(CONNECT_MS, () => upstream.destroy());
+        upstream.on("connect", () => {
+          upstream.setTimeout(IDLE_MS);
+          client.pipe(upstream).pipe(client);
+        });
+        upstream.on("error", () => upstream.destroy());
+        upstream.on("close", () => {
+          open.delete(upstream);
+          client.end(); // and not destroy, which would drop the end of an answer
+        });
+        client.on("close", () => upstream.destroy());
+      },
+      () => client.destroy(),
+    );
+  });
+  server.maxConnections = 1;
+  await new Promise<void>((done, reject) => {
+    server.once("error", reject);
+    server.listen(path, done);
+  });
+  return {
+    close: async () => {
+      const closed = new Promise<void>((done) => server.close(() => done())); // this also removes the file
+      for (const socket of open) socket.destroy();
+      await closed;
+    },
+  };
+}
+
 export type EgressProxy = { readonly server: Server; close(): Promise<void> };
 
 /**
@@ -42,8 +92,8 @@ export type EgressProxy = { readonly server: Server; close(): Promise<void> };
  * it asks nobody who they are: it has to listen on the internal network of the workers and nowhere
  * else. The caller starts it with `server.listen`. Plain http is refused.
  */
-export function createEgressProxy(options: { resolve?: Resolve; dial?: (address: string) => Socket } = {}): EgressProxy {
-  const { resolve, dial = (address) => connectTcp({ host: address, port: 443 }) } = options;
+export function createEgressProxy(options: EgressOptions = {}): EgressProxy {
+  const { resolve, dial = dial443 } = options;
   const open = new Set<Duplex>();
   const server = createServer((_req, res) => {
     res.writeHead(403, { connection: "close" }).end();

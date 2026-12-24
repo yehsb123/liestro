@@ -62,12 +62,15 @@ export function profileOf(kind: ServerActionKind): WorkerProfile {
   return PROFILE_OF[kind];
 }
 
-/** The one profile a tool's worker is started with. Throws for one that no sandbox can start yet. */
+/**
+ * The one profile a tool's worker is started with. Throws for one that is not for tools: a connector
+ * has a way out and is started by `BwrapConnectorHost`, and nothing starts a browser or a desktop yet.
+ */
 export function sandboxProfileOf(handles: readonly ServerActionKind[]): "code" | "memory" {
   const [profile, ...others] = new Set(handles.map(profileOf));
   if (others.length > 0) throw new Error("a tool works in one kind of worker only");
   if (profile !== "code" && profile !== "memory") {
-    throw new Error("only workers without a network can be started, there is no egress proxy");
+    throw new Error("a tool only gets a worker without a network");
   }
   return profile;
 }

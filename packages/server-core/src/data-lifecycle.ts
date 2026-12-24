@@ -3,7 +3,8 @@ import { Identifier, IsoTimestamp } from "@particle/contracts";
 import { DATA_AREAS, DataArea } from "./data-areas";
 import { Sha256, digestOf } from "./digest";
 
-const ItemKey = z.string().min(1).max(400);
+/** Long enough for a digest and a path in a workspace. */
+const ItemKey = z.string().min(1).max(500);
 
 /** What was deleted: one item, a whole area, or everything the person had. */
 export const DeletionTarget = z.discriminatedUnion("scope", [
@@ -130,7 +131,8 @@ export function planRestore(manifest: unknown, ledger: unknown, ownerId: string)
 }
 
 /**
- * Backing up, restoring, deleting and exporting one person's data. Nothing implements this yet.
+ * Backing up, restoring, deleting and exporting one person's data. `backup.ts` does the first two, as
+ * functions; nothing implements the other two yet.
  */
 export interface DataLifecycle {
   /** Encrypts everything it writes, the manifest included. */

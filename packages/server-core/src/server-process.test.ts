@@ -204,6 +204,22 @@ describe("a running server", () => {
     expect((await world.task("s", "page"))?.status).toBe("queued");
   });
 
+  it("opens no connector that belongs to another sandbox than the chosen one", async () => {
+    const { world, said, deps } = setup();
+    const people = await world.openFor("s");
+    const open = vi.fn(() => Promise.reject(new Error("no worker")));
+    const secrets = {} as NonNullable<ServerDeps["secrets"]>;
+    const action = { kind: "connector.call", credentialRef: "github", call: { op: "github.list_issues", repo: "a/b" } } as const;
+    await people.ready("call", action);
+    for (const [sandbox, opened] of [["docker", 0], ["bwrap", 1]] as const) {
+      server = await startServer({ ...deps, secrets, connectors: { host: { open }, saveOutput: async () => undefined, sandbox } });
+      expect(await server.run("s", "call")).toEqual({ ok: false, code: "sandbox_unavailable" });
+      expect(open).toHaveBeenCalledTimes(opened);
+      await server.stop();
+    }
+    expect(said.join()).toContain("they need docker");
+  });
+
   it("ends the workers that are still at it when it stops, and starts nothing after that", async () => {
     const { world, working, deps } = setup();
     const people = await world.openFor("s");

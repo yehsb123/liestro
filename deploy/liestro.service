@@ -1,0 +1,20 @@
+# The Liestro server under systemd. Runs from a checkout in /opt/liestro, see docs/INSTALL_SERVER.md.
+[Unit]
+Description=Liestro personal server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+# root, so that each worker gets a user of its own and a cgroup; no worker is ever root
+User=root
+UMask=0077
+WorkingDirectory=/opt/liestro/packages/persistence
+EnvironmentFile=/etc/liestro/server.env
+# node itself and not pnpm, so that a stop reaches the server and it ends its workers
+ExecStart=/usr/bin/node --import tsx src/server-main.ts
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

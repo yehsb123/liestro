@@ -1,8 +1,8 @@
 import { createSecretKey, randomUUID, type KeyObject } from "node:crypto";
 import { createServer, type RequestListener, type Server } from "node:http";
-import { isAbsolute, join } from "node:path";
 import { envNumber } from "@particle/contracts";
 import {
+  BwrapConnectorHost,
   BwrapSandboxHost,
   ChatModelConfig,
   DesktopSharing,
@@ -31,7 +31,6 @@ import {
   createPairings,
   createSpaceHandler,
   createTaskPump,
-  digestOf,
   dockerCandidate,
   fileTool,
   memoryTool,
@@ -54,14 +53,16 @@ import {
 } from "@particle/server-core";
 import { connect } from "./pg";
 import { PgGrantLedger, PgSessionStore, ensureServerSchema } from "./server-store";
+import { stateFolders } from "./state-folders";
 
 /**
  * The server as a process: `pnpm --filter @particle/persistence server`. It puts the parts together
  * and decides nothing. Anything missing or malformed ends it before it touches the database.
  *
  * It listens on two ports of loopback: one for the phone and its API, and one for Spaces, which must
- * never share an origin with it. There is no browser, desktop or connector worker to give it yet, so
- * tasks for those are refused and stay in the queue until their approval lapses.
+ * never share an origin with it. There is no browser or desktop worker to give it yet, and calls to
+ * services outside need bubblewrap. What it has no worker for is refused and stays in the queue until
+ * its approval lapses.
  */
 
 const SWEEP_MS = 30_000;
@@ -154,7 +155,7 @@ async function main(): Promise<void> {
   const databaseUrl = needed("DATABASE_URL");
   const installationId = needed("LIESTRO_INSTALLATION_ID");
   const stateDir = needed("LIESTRO_STATE_DIR");
-  if (!isAbsolute(stateDir)) throw new Error("LIESTRO_STATE_DIR has to be an absolute path");
+  const folders = stateFolders(stateDir);
   const preference = SandboxPreference.parse(given("LIESTRO_SANDBOX") ?? "auto");
   const image = given("LIESTRO_WORKER_IMAGE");
   const httpHost = given("LIESTRO_HTTP_HOST") ?? "127.0.0.1";
@@ -188,7 +189,7 @@ async function main(): Promise<void> {
       pushSetup &&
       new WebPush({
         ...pushSetup,
-        store: new JsonFiles<PushSubscriptionRecord>(join(stateDir, "control", "push"), PushSubscriptionRecord),
+        store: new JsonFiles<PushSubscriptionRecord>(folders.push, PushSubscriptionRecord),
         isWithdrawn: (subjects) => ledger.isRevoked(subjects.map(subjectKey)),
         clock,
         say,
@@ -221,19 +222,18 @@ async function main(): Promise<void> {
       return result.worker;
     };
 
-    // a session has one owner, so a folder per session never mixes two people's results
-    const outputsOf = (sessionId: string) => new OutputFiles(join(stateDir, "outputs", digestOf("liestro.outputs.v1", { sessionId })));
+    const outputsOf = (sessionId: string) => new OutputFiles(folders.outputsOf(sessionId));
     const readOutput = (sessionId: string, outputRef: string) => outputsOf(sessionId).read(outputRef);
 
     const authority = new ExecutionAuthority({ grantKey: keys.grant, isolationKey: keys.isolation, ledger, sessions, clock });
     const secrets = new EncryptedSecretBroker({
-      vault: new FileSecretVault(join(stateDir, "control", "secrets")),
+      vault: new FileSecretVault(folders.secrets),
       keys: { currentId: "vault-1", get: (id) => (id === "vault-1" ? keys.vault : undefined) },
       sessions,
       clock,
       authority,
     });
-    const schedules = new JsonFiles<Schedule>(join(stateDir, "control", "schedules"), Schedule);
+    const schedules = new JsonFiles<Schedule>(folders.schedules, Schedule);
 
     const shared = {
       installationId,
@@ -244,12 +244,23 @@ async function main(): Promise<void> {
       saveOutput: async (_task: RunningTask, text: string, sessionId: string) =>
         text === "" ? undefined : outputsOf(sessionId).save(text),
     };
+    const bubblewrap = new BwrapSandboxHost({ ...shared, stateDir });
+    const connectorHost = new BwrapConnectorHost(bubblewrap);
+    // Gmail and GitHub are extras, so a machine that cannot call them still gets a server
+    const canCall = await connectorHost.check().then(
+      () => true,
+      (error: unknown) => {
+        say(`calls to services outside are refused: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      },
+    );
     const server = await startServer({
       preference,
       candidates: [
         ...(image ? [dockerCandidate(new DockerSandboxHost({ ...shared, docker: new DockerCli(), image }))] : []),
-        bwrapCandidate(new BwrapSandboxHost({ ...shared, stateDir })),
+        bwrapCandidate(bubblewrap),
       ],
+      connectors: canCall ? { host: connectorHost, saveOutput: shared.saveOutput, sandbox: "bwrap" } : undefined,
       sessions,
       ledger,
       tools: [memoryTool, fileTool, codeCheckTool, spaceTool],

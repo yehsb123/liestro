@@ -15,10 +15,19 @@ const SHELL = "/usr/bin/bash";
 /** A part of the host's own system that a worker sees, read-only. */
 export type SystemPath = { path: string; linkTo?: string };
 
+/** The certificates this machine trusts, where Debian and Ubuntu keep them. They are public. */
+export const CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
+
+/**
+ * Whether a worker for this spec has nothing but a loopback. A connector does too, although its spec
+ * says `proxy-only`: its way out is one socket in its own directory, see `BwrapConnectorHost`.
+ */
+const isCutOff = ({ network, profile }: WorkerSpec) => network === "none" || profile === "connector";
+
 /** Programs, their libraries and what the loader needs. Not the rest of /etc, and no /var, /run or /home. */
 export async function systemPaths(): Promise<SystemPath[]> {
   const found: SystemPath[] = [{ path: "/usr" }];
-  for (const path of ["/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/alternatives"]) {
+  for (const path of ["/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/alternatives", CA_BUNDLE]) {
     const entry = await lstat(path).catch(() => undefined);
     if (entry) found.push(entry.isSymbolicLink() ? { path, linkTo: await readlink(path) } : { path });
   }
@@ -39,7 +48,7 @@ const WAIT_FOR_COMMAND =
  * listed here, so the host's files, sockets and databases are not hidden in it: they are not there.
  */
 export function bwrapArgs(spec: WorkerSpec, system: readonly SystemPath[], directoryOf: (volume: string) => string): string[] {
-  if (spec.network !== "none" || spec.seccomp !== "default") {
+  if (!isCutOff(spec) || spec.seccomp !== "default") {
     throw new Error(`a ${spec.profile} worker cannot be started yet`);
   }
   return [
@@ -208,7 +217,7 @@ export function workerFaults(
       const ns = seen.namespaces[name];
       return ns !== undefined && ns.worker !== "" && ns.worker !== ns.host;
     }),
-    network: spec.network === "none" && seen.interfaces.every((name) => NO_WAY_OUT.test(name)) && seen.routes === 0,
+    network: isCutOff(spec) && seen.interfaces.every((name) => NO_WAY_OUT.test(name)) && seen.routes === 0,
     mounts:
       mounts.every(expected) &&
       needed.every((target) => mounts.some((m) => m.target === target)) &&

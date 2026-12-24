@@ -78,6 +78,13 @@ type StartedWorker = {
   /** Hand over the one command it was waiting for. */
   run(argv: readonly string[], options: { input?: string; timeoutMs: number }): Promise<Ended>;
 };
+/** What can be started here. The others have Chromium or a screen in them. */
+type BwrapProfile = "code" | "memory" | "connector";
+export type OpenWorker = { spec: WorkerSpec; identity: WorkerIdentity; worker: StartedWorker; isolation: IsolationProof };
+
+/** What bubblewrap says when the machine lets it make namespaces and then do nothing in them. */
+const NAMESPACES_REFUSED = /RTM_NEWADDR|setting up uid map|No permissions to creat/;
+const NAMESPACES_HINT = " (this machine restricts user namespaces; docs/INSTALL_SERVER.md says how to allow bubblewrap)";
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -113,16 +120,22 @@ export class BwrapSandboxHost implements SandboxHost {
 
   /** Rejects when there is no isolated worker to be had, whatever the reason. */
   async open(sessionId: string, tool: SandboxTool, ownerId?: string): Promise<BwrapSandboxExecutor> {
+    const { spec, identity, worker, isolation } = await this.openWorker(sessionId, tool.name, sandboxProfileOf(tool.handles), ownerId);
+    return new BwrapSandboxExecutor(this, tool, spec, identity, worker, isolation);
+  }
+
+  /** A waiting worker that was looked at, with its identity and the signed report about it. */
+  async openWorker(sessionId: string, tool: string, profile: BwrapProfile, ownerId?: string): Promise<OpenWorker> {
     const { isolationKey, identityFor, clock } = this.deps;
-    const spec = await this.specFor(sessionId, sandboxProfileOf(tool.handles), ownerId);
+    const spec = await this.specFor(sessionId, profile, ownerId);
     const workerId = `b-${randomUUID()}`;
     try {
       const worker = await this.startIsolated(workerId, spec);
       const observedAt = clock();
       const expiresAt = new Date(Date.parse(observedAt) + MAX_ISOLATION_PROOF_TTL_MS).toISOString();
-      const report = { workerId, sessionId, tool: tool.name, spec, observedAt, expiresAt };
+      const report = { workerId, sessionId, tool, spec, observedAt, expiresAt };
       const identity = await identityFor(workerId, sessionId);
-      return new BwrapSandboxExecutor(this, tool, spec, identity, worker, signIsolation(report, isolationKey));
+      return { spec, identity, worker, isolation: signIsolation(report, isolationKey) };
     } catch (error) {
       await this.remove(workerId).catch(() => undefined);
       throw error;
@@ -182,7 +195,7 @@ export class BwrapSandboxHost implements SandboxHost {
   }
 
   /** Who a worker is to the host. */
-  private hostUid(spec: WorkerSpec): number {
+  hostUid(spec: WorkerSpec): number {
     return this.asRoot ? spec.uid : (process.getuid?.() ?? 0);
   }
 
@@ -205,7 +218,7 @@ export class BwrapSandboxHost implements SandboxHost {
     return this.system;
   }
 
-  private async specFor(sessionId: string, profile: "code" | "memory" = "code", ownerId?: string): Promise<WorkerSpec> {
+  private async specFor(sessionId: string, profile: BwrapProfile = "code", ownerId?: string): Promise<WorkerSpec> {
     const { image } = await this.theSystem();
     return workerSpec({ profile, image, sessionId, ownerId });
   }
@@ -285,7 +298,10 @@ export class BwrapSandboxHost implements SandboxHost {
   private async waitingWorker(info: () => string, ended: Promise<Ended>): Promise<number> {
     let gone: string | undefined;
     ended.then(
-      ({ code, stderr }) => (gone = `it ended with ${code}: ${stderr.trim().slice(0, 500)}`),
+      ({ code, stderr }) => {
+        const said = stderr.trim().slice(0, 500);
+        gone = `it ended with ${code}: ${said}${NAMESPACES_REFUSED.test(said) ? NAMESPACES_HINT : ""}`;
+      },
       (error: unknown) => (gone = messageOf(error)),
     );
     const deadline = Date.now() + START_TIMEOUT_MS;

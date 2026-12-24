@@ -39,7 +39,10 @@ export const WorkerSpec = z
     seccomp: z.enum(["default", "chromium"]),
     pid: z.literal("private"),
     ipc: z.literal("private"),
-    /** `proxy-only` is an internal network whose one other member is the egress proxy */
+    /**
+     * `proxy-only` is an internal network whose one other member is the egress proxy. A bubblewrap
+     * worker gets less than that: a socket file that leads to one host, see `BwrapConnectorHost`.
+     */
     network: z.enum(["none", "proxy-only"]),
     mounts: z.array(WorkerMount).max(8),
     /** a fixed list, so a credential cannot be handed over in a variable */
@@ -82,6 +85,18 @@ const LIMITS: Record<WorkerProfile, WorkerSpec["limits"]> = {
   connector: { memoryMb: 256, cpus: 0.5, pids: 64, shmMb: 16 },
 };
 
+/** Who a worker is, and who owns what it writes when the server runs as root. */
+export const WORKER_UID = 10_001;
+
+/** The name of the volume that `workerSpec` gives a worker. */
+export function volumeOf({ profile, sessionId, ownerId }: { profile: WorkerProfile; sessionId: string; ownerId?: string }): string {
+  const whose =
+    profile === "memory" && ownerId !== undefined
+      ? digestOf("liestro.owner.volume.v1", { ownerId, profile })
+      : digestOf("doom.volume.v1", { sessionId, profile });
+  return `doom-${profile}-${whose.slice(0, 32)}`;
+}
+
 /**
  * The spec for one session's worker. Its volume belongs to that session and that profile alone, with
  * one exception: a memory worker gets the volume of the session's owner, so that what a person had
@@ -89,18 +104,14 @@ const LIMITS: Record<WorkerProfile, WorkerSpec["limits"]> = {
  * Without it a memory worker gets a volume that `openIsolationProof` does not accept.
  */
 export function workerSpec(input: { profile: WorkerProfile; image: string; sessionId: string; ownerId?: string }): WorkerSpec {
-  const { profile, image, sessionId, ownerId } = input;
+  const { profile, image } = input;
   const web = profile === "browser" || profile === "desktop";
   const networked = NETWORKED.has(profile);
-  const whose =
-    profile === "memory" && ownerId !== undefined
-      ? digestOf("liestro.owner.volume.v1", { ownerId, profile })
-      : digestOf("doom.volume.v1", { sessionId, profile });
-  const volume = `doom-${profile}-${whose.slice(0, 32)}`;
+  const volume = volumeOf(input);
   return WorkerSpec.parse({
     profile,
     image,
-    uid: 10_001,
+    uid: WORKER_UID,
     privileged: false,
     noNewPrivileges: true,
     capDrop: ["ALL"],
