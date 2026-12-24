@@ -15,11 +15,16 @@ import {
   MockPlanner,
   ModelPlanner,
   OutputFiles,
+  PushContact,
+  PushSubscriptionRecord,
   SandboxPreference,
   Schedule,
+  TurnUrl,
+  WebPush,
   authenticate,
   bwrapCandidate,
   chatModelFor,
+  checkFront,
   codeCheckTool,
   createApiHandler,
   createNoticeHub,
@@ -37,8 +42,12 @@ import {
   spaceTool,
   startServer,
   stopOnSignals,
+  subjectKey,
   sweepSessions,
+  turnServer,
+  vapidKey,
   withNotices,
+  withPush,
   type Actor,
   type IdentityClaims,
   type RunningTask,
@@ -105,6 +114,25 @@ function readOrigin(name: string, fallback: string): string {
   return url.origin;
 }
 
+/** Web push is off unless both are there, because it goes through the makers of the browsers. */
+function readPush(): { key: ReturnType<typeof vapidKey>; contact: string } | undefined {
+  const [text, contact] = [given("LIESTRO_KEY_PUSH"), given("LIESTRO_PUSH_CONTACT")];
+  if (!text && !contact) return undefined;
+  if (!text || !contact) throw new Error("LIESTRO_KEY_PUSH and LIESTRO_PUSH_CONTACT go together");
+  if (!/^[0-9a-fA-F]{64}$/.test(text)) throw new Error("LIESTRO_KEY_PUSH has to be 32 bytes in hexadecimal");
+  if (!PushContact.safeParse(contact).success) throw new Error("LIESTRO_PUSH_CONTACT has to be a mailto: or https: address");
+  return { key: vapidKey(text), contact };
+}
+
+/** A TURN relay for desktops, for phones that cannot reach this machine directly. */
+function readRelay(): { urls: string[]; secret: KeyObject } | undefined {
+  const [url, secret] = [given("LIESTRO_TURN_URL"), given("LIESTRO_TURN_SECRET")];
+  if (!url && !secret) return undefined;
+  if (!url || !secret) throw new Error("LIESTRO_TURN_URL and LIESTRO_TURN_SECRET go together");
+  if (!TurnUrl.safeParse(url).success) throw new Error("LIESTRO_TURN_URL has to look like turns:turn.example.com:5349");
+  return { urls: [url], secret: createSecretKey(Buffer.from(secret, "utf8")) };
+}
+
 function listen(handler: RequestListener, host: string, port: number): Promise<Server> {
   return new Promise((resolve, reject) => {
     const server = createServer(handler);
@@ -135,6 +163,12 @@ async function main(): Promise<void> {
   const publicUrl = readOrigin("LIESTRO_PUBLIC_URL", `http://127.0.0.1:${httpPort}`);
   const spaceUrl = readOrigin("LIESTRO_SPACE_URL", `http://127.0.0.1:${spacePort}`);
   if (publicUrl === spaceUrl) throw new Error("LIESTRO_SPACE_URL has to be another origin than LIESTRO_PUBLIC_URL");
+  const assetUrl = given("LIESTRO_ASSET_URL") && readOrigin("LIESTRO_ASSET_URL", publicUrl);
+  const pushSetup = readPush();
+  const relay = readRelay();
+  const front = checkFront({ listenHost: httpHost, publicUrl, spaceUrl, assetUrl, push: pushSetup !== undefined });
+  if (front.errors.length > 0) throw new Error(front.errors.join("; "));
+  for (const warning of front.warnings) say(`check the setup: ${warning}`);
   const pairFor = given("LIESTRO_PAIR_OWNER");
 
   const { sql } = connect(databaseUrl);
@@ -148,10 +182,20 @@ async function main(): Promise<void> {
 
   try {
     await ensureServerSchema(sql);
-    const notices = createNoticeHub();
-    const sessions = withNotices(new PgSessionStore(sql), notices);
     const ledger = new PgGrantLedger(sql);
     const clock = () => new Date().toISOString();
+    const push =
+      pushSetup &&
+      new WebPush({
+        ...pushSetup,
+        store: new JsonFiles<PushSubscriptionRecord>(join(stateDir, "control", "push"), PushSubscriptionRecord),
+        isWithdrawn: (subjects) => ledger.isRevoked(subjects.map(subjectKey)),
+        clock,
+        say,
+      });
+    if (push) endings.push(() => push.close());
+    const notices = push ? withPush(createNoticeHub(), push) : createNoticeHub();
+    const sessions = withNotices(new PgSessionStore(sql), notices);
 
     const vouch = (credential: unknown) => {
       const isRevoked = (_credentialId: string, subjects: readonly string[]) => ledger.isRevoked(subjects);
@@ -240,6 +284,9 @@ async function main(): Promise<void> {
       readOutput,
       spaceUrl: (space, preview) => spaceUrl + spacePath(space, keys.link, preview ? { now: clock() } : undefined),
       revoke: async (subject, by) => revokeAccess({ ledger, sessions, system: await system(), clock }, subject, by),
+      push,
+      iceServers: (actor) => (relay ? [turnServer(relay, actor, clock())] : []),
+      assetUrl,
       say,
     });
     const phone = await listen(api, httpHost, httpPort);

@@ -44,11 +44,11 @@ function setup() {
   const outputs = new OutputFiles(join(root, "outputs"));
   const working = new Set<string>();
 
-  const open = async (sessionId: string, tool: SandboxTool): Promise<SandboxExecutor> => {
+  const open = async (sessionId: string, tool: SandboxTool, ownerId?: string): Promise<SandboxExecutor> => {
     const workerId = `w-${randomUUID()}`;
     const observedAt = world.clock();
     const expiresAt = new Date(Date.parse(observedAt) + 60_000).toISOString();
-    const spec = workerSpec({ profile: sandboxProfileOf(tool.handles), image: IMAGE, sessionId });
+    const spec = workerSpec({ profile: sandboxProfileOf(tool.handles), image: IMAGE, sessionId, ownerId });
     const identity = await world.identityFor(workerId, sessionId);
     let end = () => {};
     const ended = new Promise<void>((resolve) => (end = resolve));
@@ -68,7 +68,10 @@ function setup() {
           return { ok: false, message: "the tool was stopped", unknown: true };
         }
         const [, ...args] = tool.argv(task.action);
-        const { stdout } = spawnSync(process.execPath, [...args.slice(0, -1), join(root, "memory")], {
+        // a folder for each volume, as a host has them
+        const [mount] = spec.mounts;
+        const folder = join(root, mount?.type === "volume" ? mount.volume : "none");
+        const { stdout } = spawnSync(process.execPath, [...args.slice(0, -1), folder], {
           input: tool.input?.(task.action),
           encoding: "utf8",
         });
@@ -138,6 +141,39 @@ describe("a running server", () => {
     expect(JSON.stringify(found)).not.toContain("화요일");
     const text = await outputs.read(found?.outputRef ?? "");
     expect(MemorySearchOutput.parse(JSON.parse(text ?? "")).entries.map((e) => e.text)).toEqual(["회의는 화요일"]);
+  });
+
+  it("finds a memory in the same person's next session, and in nobody else's", async () => {
+    const { world, outputs, deps } = setup();
+    const first = await world.openFor("first", "kim");
+    server = await startServer(deps);
+    await first.ready("save", { kind: "memory.save", text: "회의는 화요일" });
+    expect((await server.run("first", "save")).ok).toBe(true);
+
+    for (const [sessionId, ownerId, expected] of [["next", "kim", ["회의는 화요일"]], ["other", "lee", []]] as const) {
+      const people = await world.openFor(sessionId, ownerId);
+      const action = { kind: "memory.search", query: "회의" };
+      await people.send(people.agent, { type: "task.submit", taskId: "find", action, reasonSummary: "because" });
+      expect((await server.run(sessionId, "find")).ok).toBe(true);
+      const text = await outputs.read((await world.task(sessionId, "find"))?.outputRef ?? "");
+      expect(MemorySearchOutput.parse(JSON.parse(text ?? "")).entries.map((e) => e.text), ownerId).toEqual(expected);
+    }
+  });
+
+  it("does not use a memory worker that holds somebody else's volume", async () => {
+    const { world, deps } = setup();
+    const people = await world.openFor("s", "kim");
+    for (const wrong of ["lee", undefined]) {
+      const candidates = deps.candidates.map((c) => ({
+        ...c,
+        host: { ...c.host, open: (id: string, tool: SandboxTool) => c.host.open(id, tool, wrong) },
+      }));
+      server = await startServer({ ...deps, candidates });
+      const taskId = `save-${wrong}`;
+      await people.ready(taskId, { kind: "memory.save", text: "x" });
+      expect(await server.run("s", taskId)).toEqual({ ok: false, code: "executor_not_isolated" });
+      await server.stop();
+    }
   });
 
   it("lets no worker of another profile near a memory", async () => {

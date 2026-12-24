@@ -15,8 +15,11 @@ export interface SandboxExecutor extends TaskExecutor {
 /** What starts isolated workers. `DockerSandboxHost` and `BwrapSandboxHost` are the two there are. */
 export interface SandboxHost extends WorkerContainers {
   readonly deps: { readonly authority: ExecutionAuthority };
-  /** Rejects when there is no isolated worker to be had, whatever the reason. */
-  open(sessionId: string, tool: SandboxTool): Promise<SandboxExecutor>;
+  /**
+   * Rejects when there is no isolated worker to be had, whatever the reason. `ownerId` is the owner
+   * in the saved session; a memory tool is of no use without it, see `workerSpec`.
+   */
+  open(sessionId: string, tool: SandboxTool, ownerId?: string): Promise<SandboxExecutor>;
 }
 
 /** There is no sandbox to run anything in. Nothing is run instead. */

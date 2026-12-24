@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHAT_SILENCE_MS,
   InMemorySessionStore,
   MAX_CHAT_REPLY,
   MockChatModel,
@@ -37,9 +38,13 @@ async function setup() {
   await openSession(store, { sessionId: "s" }, { now: at, actor: owner });
   await dispatch(store, "s", { type: "session.ready" }, { now: at, actor: { kind: "system", id: "runner" } });
   let ms = 0;
-  const chat = async (model: ChatModel, { actor = owner, messages = HELLO as unknown, sessionId = "s" } = {}) => {
+  // silence is measured on the real clock, so only a test about silence asks for a short limit
+  const chat = async (
+    model: ChatModel,
+    { actor = owner, messages = HELLO as unknown, sessionId = "s", silenceMs = CHAT_SILENCE_MS } = {},
+  ) => {
     const events: ChatEvent[] = [];
-    const deps = { store, model, silenceMs: 50, now: () => ms };
+    const deps = { store, model, silenceMs, now: () => ms };
     for await (const event of streamChat(deps, sessionId, messages, { now: at, actor })) events.push(event);
     return events;
   };
@@ -99,7 +104,7 @@ describe("a chat stream", () => {
   ])("ends with %s and stops the model", async (reason, piece) => {
     const { chat } = await setup();
     const model = new Scripted(["a", piece]);
-    expect(await chat(model)).toEqual([{ type: "token", text: "a" }, { type: "failed", reason }]);
+    expect(await chat(model, { silenceMs: 50 })).toEqual([{ type: "token", text: "a" }, { type: "failed", reason }]);
     expect(model.signal?.aborted).toBe(true);
   });
 
@@ -124,7 +129,7 @@ describe("a chat stream", () => {
         for (;;) yield "";
       },
     };
-    expect(await chat(model)).toEqual([{ type: "failed", reason: "silent" }]);
+    expect(await chat(model, { silenceMs: 50 })).toEqual([{ type: "failed", reason: "silent" }]);
   });
 
   it("does not call an empty answer done, and stops the model when the reader leaves", async () => {

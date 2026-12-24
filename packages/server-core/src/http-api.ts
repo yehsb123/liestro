@@ -12,13 +12,15 @@ import { callerFault, dispatch, openSession } from "./dispatch";
 import { isVerifiedOwner, type Authenticated, type SignedIdentity } from "./identity";
 import type { NoticeHub } from "./notifications";
 import { PAIRING_TTL_MS, type Pairings } from "./pairing";
-import { phonePage } from "./phone-page";
+import { phoneFiles, phonePage } from "./phone-page";
 import type { SessionStore } from "./ports";
 import type { RevocationResult } from "./revocation";
 import { createSchedule, type ScheduleStore } from "./schedules";
 import { SecretInfo, SecretValue, type SecretBroker } from "./secrets";
 import { spacesOf } from "./space-server";
 import { SessionState, isFinished, type Actor, type ServerSession, type TaskStatus } from "./state";
+import type { IceServer } from "./desktop-network";
+import { PushEndpoint, type WebPush } from "./web-push";
 
 const MAX_BODY = 1_000_000;
 const HEARTBEAT_MS = 15_000;
@@ -92,6 +94,12 @@ export type ApiDeps = {
    * device is let in. A WebAuthn assertion is what it is meant for. Without it neither is checked.
    */
   confirmPresence?: (actor: Actor, assertion: unknown) => Promise<boolean>;
+  /** without it a notice reaches an open page only, and the page offers nothing else */
+  push?: WebPush;
+  /** the relays a viewer of a desktop may use; without it, direct connections only */
+  iceServers?: (actor: Actor) => IceServer[];
+  /** the origin a CDN serves `/assets/` on; without it the page takes them from here */
+  assetUrl?: string;
   /** for whoever runs the server; it is never given what a request said */
   say: (line: string) => void;
 };
@@ -178,9 +186,11 @@ type Handler = (call: Call, a: string, b: string) => Promise<Reply | undefined>;
  * want; what is allowed is decided behind it. Only people come in here: an agent's or a worker's
  * credential is refused, and nobody can act as the server.
  *
- * It has no TLS. It is meant for loopback, with a private network or a TLS proxy in front.
+ * It has no TLS. It is meant for loopback, with a private network or a TLS proxy in front. Only what
+ * `StaticFiles` answers may be cached on the way; `docs/CDN_AND_PROXY.md` has the rules for both.
  */
 export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) => void {
+  const files = phoneFiles(deps.assetUrl);
   const { sessions, clock, kick, schedules, secrets, sharing, pairings, notices } = deps;
   const contextOf = ({ actor }: Call) => ({ now: clock(), actor });
 
@@ -295,6 +305,9 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const code = await sharing.addCandidate(id, await call.body(z.unknown()), contextOf(call));
       return code ? refusal(code) : ok({});
     },
+    // asked before the offer is made, because a browser gathers its candidates through these
+    "GET /v1/sessions/:a/desktop/ice": (call, id) =>
+      withOwned(call, id, () => ok({ iceServers: deps.iceServers?.(call.actor) ?? [] })),
     "DELETE /v1/sessions/:a/desktop": (call, id) =>
       withOwned(call, id, async () => {
         await sharing.close(id);
@@ -315,8 +328,25 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
         : { status: 403, body: { code: "presence_required" } },
     "POST /v1/devices/:a/revoke": async ({ actor }, deviceId) => {
       const result = await deps.revoke({ kind: "device", userId: actor.id, deviceId }, actor);
-      return result.ok ? ok({ sessions: result.sessions, pending: result.pending }) : refusal(result.code);
+      if (!result.ok) return refusal(result.code);
+      // if this fails, it is removed when the next push asks about the device
+      await deps.push?.unsubscribe(actor.id, deviceId).catch(() => undefined);
+      return ok({ sessions: result.sessions, pending: result.pending });
     },
+
+    "GET /v1/push": async () => ok({ publicKey: deps.push?.publicKey ?? null }),
+    "POST /v1/push": async (call) => {
+      const { endpoint } = await call.body(z.object({ endpoint: PushEndpoint }).strict());
+      if (!deps.push) return { status: 409, body: { code: "push_off" } };
+      if (call.actor.deviceId === undefined) return refusal("actor_not_allowed");
+      await deps.push.subscribe(call.actor.id, call.actor.deviceId, endpoint);
+      return ok({});
+    },
+    "DELETE /v1/push": async ({ actor }) => {
+      if (actor.deviceId !== undefined) await deps.push?.unsubscribe(actor.id, actor.deviceId);
+      return ok({});
+    },
+
     "POST /v1/renew": async ({ actor }) =>
       actor.deviceId === undefined
         ? refusal("actor_not_allowed")
@@ -355,10 +385,12 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     if (req.method === "GET" && path === "/health") return ok({ ok: true });
     if (req.method === "GET" && path === "/") {
       const nonce = randomBytes(16).toString("base64");
-      res.writeHead(200, { ...HEADERS, "content-type": "text/html; charset=utf-8", "content-security-policy": pagePolicy(nonce) });
-      res.end(phonePage(nonce));
+      const policy = pagePolicy(nonce, files.base || "'self'");
+      res.writeHead(200, { ...HEADERS, "content-type": "text/html; charset=utf-8", "content-security-policy": policy });
+      res.end(phonePage(nonce, files));
       return undefined;
     }
+    if (files.answer(req, res)) return undefined;
     if (req.method === "POST" && path === "/v1/pair") {
       const { code } = z.object({ code: z.string() }).strict().parse(await readJson(req));
       const credential = pairings.redeem(code);
@@ -405,14 +437,15 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
 
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } as const;
 
-const pagePolicy = (nonce: string) =>
-  `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; ` +
-  "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const pagePolicy = (nonce: string, assets: string) =>
+  `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src ${assets}; connect-src 'self'; ` +
+  "manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /** Server-sent events. A write waits while the reader is behind, and ends when they are gone. */
 function eventStream({ res, left }: Call): (type: string, data: unknown) => Promise<void> {
-  // a proxy that collects the answer first would undo the streaming
-  res.writeHead(200, { ...HEADERS, "content-type": "text/event-stream; charset=utf-8", "x-accel-buffering": "no" });
+  // a proxy or a CDN that collects the answer first, to send or to compress it, would undo the streaming
+  const streamed = { "cache-control": "no-store, no-transform", "x-accel-buffering": "no" };
+  res.writeHead(200, { ...HEADERS, ...streamed, "content-type": "text/event-stream; charset=utf-8" });
   return async (type, data) => {
     if (left.aborted || res.writableEnded) return;
     if (!res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)) {

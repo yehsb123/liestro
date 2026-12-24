@@ -237,6 +237,20 @@ describe("a real bubblewrap worker", () => {
     expect(world.outputs.get("peek")).toBe("");
   });
 
+  it("finds a memory from another session of the same person, and none of somebody else's", async () => {
+    const [first, next, other] = [newSession(), newSession(), newSession()];
+    const people = await world.openFor(first, "kim");
+    await people.ready("save-shared", { kind: "memory.save", text: "생일은 5월" });
+    expect(await world.run(first, "save-shared", memoryTool)).toBe("ok");
+    for (const [sessionId, ownerId, count] of [[next, "kim", 1], [other, "lee", 0]] as const) {
+      const { agent, send } = await world.openFor(sessionId, ownerId);
+      const taskId = `find-${ownerId}`;
+      await send(agent, { type: "task.submit", taskId, action: { kind: "memory.search", query: "생일" }, reasonSummary: "integration test" });
+      expect(await world.run(sessionId, taskId, memoryTool)).toBe("ok");
+      expect(JSON.parse(world.outputs.get(taskId) ?? "").entries).toHaveLength(count);
+    }
+  });
+
   it("is handed the words of a command as they are, and none of them is read by a shell", async () => {
     const sessionId = newSession();
     const people = await world.openFor(sessionId);

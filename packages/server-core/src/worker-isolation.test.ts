@@ -63,4 +63,14 @@ describe("a worker", () => {
     );
     expect(new Set(names).size).toBe(4);
   });
+
+  it("shares a volume between one person's sessions for memory, and for nothing else", () => {
+    const mount = (profile: WorkerProfile, sessionId: string, ownerId: string) =>
+      JSON.stringify(workerSpec({ profile, image, sessionId, ownerId }).mounts[0]);
+    expect(mount("memory", "a", "kim")).toBe(mount("memory", "b", "kim"));
+    expect(mount("memory", "a", "kim")).not.toBe(mount("memory", "a", "lee"));
+    for (const profile of WorkerProfile.options.filter((p) => p !== "memory")) {
+      expect(mount(profile, "a", "kim"), profile).not.toBe(mount(profile, "b", "kim"));
+    }
+  });
 });

@@ -73,8 +73,8 @@ export function createWorld(config: WorldConfig) {
       return result.ok ? "ok" : result.code;
     },
     /** A session with its people, and a way to submit a task that its owner approved. */
-    openFor: async (sessionId: string) => {
-      const owner = await actor("user", `owner-${sessionId}`, { deviceId: "phone" });
+    openFor: async (sessionId: string, ownerId = `owner-${sessionId}`) => {
+      const owner = await actor("user", ownerId, { deviceId: "phone" });
       const agent = await actor("agent", "agent", { sessionId });
       const system = await actor("system", "runner");
       await openSession(store, { sessionId, autonomyLevel: 2 }, { now: clock(), actor: owner });

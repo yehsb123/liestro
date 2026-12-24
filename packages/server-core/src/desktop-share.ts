@@ -1,14 +1,17 @@
 import { z } from "zod";
 import { ownerFault } from "./chat-stream";
 import type { RefusalCode } from "./commands";
+import { candidatesIn, isViewerCandidate } from "./desktop-network";
 import { dispatch, recordRefusal } from "./dispatch";
 import type { CommandContext } from "./engine";
 import type { SessionStore } from "./ports";
 import type { Actor } from "./state";
+import { within } from "./within";
 
 /** How often it is asked again whether the viewer may still watch. */
 const RECHECK_MS = 5_000;
 const MAX_SHARE_MS = 60 * 60 * 1_000;
+const CONNECT_MS = 15_000;
 /** A person moving a mouse stays well below this. */
 export const MAX_INPUT_PER_SECOND = 200;
 
@@ -21,11 +24,21 @@ const Sdp = z
     message: "only video and a data channel",
   });
 
-export const DesktopOffer = z.object({ sdp: Sdp, input: z.boolean() }).strict();
+/** Only the parts for video count: Firefox writes `sendrecv` next to its data channel as well. */
+const sendsVideo = (sdp: string) =>
+  sdp.split(/^m=/m).some((part) => part.startsWith("video") && /^a=(sendrecv|sendonly)\s*$/m.test(part));
+
+/** The picture goes one way, to the viewer. */
+const ViewerSdp = Sdp.refine((sdp) => !sendsVideo(sdp), { message: "a viewer sends no picture" }).refine(
+  (sdp) => candidatesIn(sdp).every(isViewerCandidate),
+  { message: "a candidate is not the address of a viewer" },
+);
+
+export const DesktopOffer = z.object({ sdp: ViewerSdp, input: z.boolean() }).strict();
 export type DesktopOffer = z.infer<typeof DesktopOffer>;
 
 export const IceCandidate = z
-  .object({ candidate: z.string().max(2_000), sdpMid: z.string().max(100).nullable(), sdpMLineIndex: z.number().int().min(0).max(16).nullable() })
+  .object({ candidate: z.string().max(2_000).refine(isViewerCandidate), sdpMid: z.string().max(100).nullable(), sdpMLineIndex: z.number().int().min(0).max(16).nullable() })
   .strict();
 export type IceCandidate = z.infer<typeof IceCandidate>;
 
@@ -42,22 +55,43 @@ export const DesktopInput = z.discriminatedUnion("type", [
 ]);
 export type DesktopInput = z.infer<typeof DesktopInput>;
 
+/** The most a peer may send. A phone's screen shows no more, and an encoder would take all it is given. */
+export type DesktopVideo = { maxWidth: number; maxHeight: number; maxFps: number; maxKbps: number };
+export const DESKTOP_VIDEO: DesktopVideo = { maxWidth: 1_920, maxHeight: 1_080, maxFps: 30, maxKbps: 4_000 };
+
 /**
  * One viewer's connection to a virtual desktop. Whatever implements it runs next to the desktop's
  * worker, sends its screen as video and types what `input` is given. Nothing implements it yet: that
  * takes the desktop worker (Xvfb and Openbox) and a WebRTC library.
  */
 export interface DesktopPeer {
-  /** Answers with a session description. It is `unknown` because it comes out of the work area. */
+  /**
+   * Answers with a session description. It is `unknown` because it comes out of the work area. There
+   * is no way to send candidates after it, so all of the peer's own have to be in it.
+   */
   answer(offer: string): Promise<unknown>;
   addCandidate(candidate: IceCandidate): Promise<void>;
+  /**
+   * May be called at any rate up to `MAX_INPUT_PER_SECOND`. A key or button that is down when the
+   * viewer goes has to be let go of in `close`, or the desktop is left with it held.
+   */
   input(event: DesktopInput): void;
+  /** Resolves when no picture is sent and no port is open any more. May be called more than once. */
   close(): Promise<void>;
 }
 
 export interface DesktopScreens {
-  /** `onInput` takes the data channel's messages, `onClosed` is told when the viewer is gone. */
-  connect(sessionId: string, on: { input: (raw: unknown) => void; closed: () => void }): Promise<DesktopPeer>;
+  /**
+   * `input` takes the data channel's messages as they came, `closed` is told when the viewer is gone
+   * or could not be reached within half a minute. The screen is that of this session's own desktop
+   * worker, and the peer sends no more than `video` allows. While nothing on it changes, it should
+   * send next to nothing.
+   */
+  connect(
+    sessionId: string,
+    on: { input: (raw: unknown) => void; closed: () => void },
+    video: DesktopVideo,
+  ): Promise<DesktopPeer>;
 }
 
 export type ShareResult = { ok: true; sdp: string } | { ok: false; code: RefusalCode };
@@ -75,11 +109,13 @@ export class DesktopSharing {
       screens?: DesktopScreens;
       system: () => Promise<Actor>;
       clock: () => string;
+      /** how long a desktop may take to be there, and then to answer */
+      connectMs?: number;
     },
   ) {}
 
   async open(sessionId: string, input: unknown, context: CommandContext): Promise<ShareResult> {
-    const { store, screens, clock } = this.deps;
+    const { store, screens, clock, connectMs = CONNECT_MS } = this.deps;
     const refuse = async (code: RefusalCode): Promise<ShareResult> => {
       await recordRefusal(store, sessionId, code, { command: "desktop.share" }, context);
       return { ok: false, code };
@@ -119,15 +155,20 @@ export class DesktopSharing {
 
     const allow = limiter(MAX_INPUT_PER_SECOND);
     try {
-      peer = await screens.connect(sessionId, {
-        closed: quietly,
-        input: (raw) => {
-          if (!offer.data.input || ended || !allow()) return;
-          const event = DesktopInput.safeParse(raw);
-          if (event.success) peer?.input(event.data);
-        },
-      });
-      const sdp = Sdp.parse(await peer.answer(offer.data.sdp));
+      const input = (raw: unknown) => {
+        if (!offer.data.input || ended || !allow()) return;
+        const event = DesktopInput.safeParse(raw);
+        if (event.success) peer?.input(event.data);
+      };
+      const connecting = screens.connect(sessionId, { closed: quietly, input }, DESKTOP_VIDEO);
+      try {
+        peer = await within(connectMs, connecting, "the desktop");
+      } catch (error) {
+        // one that arrives after all would show the screen to nobody
+        void connecting.then((late) => late.close()).catch(() => undefined);
+        throw error;
+      }
+      const sdp = Sdp.parse(await within(connectMs, peer.answer(offer.data.sdp), "the desktop's answer"));
       if (ended) throw new Error("it ended before it began");
       share = { peer, deviceId: context.actor.deviceId, end };
       const other = this.shares.get(sessionId);

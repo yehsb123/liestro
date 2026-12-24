@@ -1,23 +1,54 @@
+import { StaticFiles, type StaticFile } from "./static-files";
+
 /**
- * The phone's screen: one page without a build, a library or a request to anybody else. Everything
- * that came from a task or a model is set as text and never as markup. The policy it is served with
- * lets only this script run.
+ * What the page needs besides itself, the same for everybody. The style and the icon have hashed
+ * addresses and may come from a CDN at `base`. The service worker and the manifest may not: a browser
+ * takes a worker from the page's own origin only, and asks for it at the same address for ever.
+ */
+export function phoneFiles(base = ""): StaticFiles {
+  const icon: StaticFile = { name: "icon.svg", type: "image/svg+xml", content: ICON };
+  const manifest = {
+    id: "/",
+    name: "Liestro",
+    start_url: "/",
+    display: "standalone",
+    icons: [{ src: new StaticFiles([icon], base).asset("icon.svg").url, type: "image/svg+xml", sizes: "any" }],
+  };
+  return new StaticFiles(
+    [
+      icon,
+      { name: "phone.css", type: "text/css; charset=utf-8", content: STYLE },
+      { name: "manifest.webmanifest", type: "application/manifest+json", content: JSON.stringify(manifest), fixed: true },
+      { name: "sw.js", type: "text/javascript; charset=utf-8", content: SERVICE_WORKER, fixed: true },
+    ],
+    base,
+  );
+}
+
+/**
+ * The phone's screen: one page without a build or a library. Everything that came from a task or a
+ * model is set as text and never as markup. The policy it is served with lets only this script run.
+ * The script stays in the page, so that a CDN never holds what can read the credential.
  *
  * The credential is in the browser's storage for this origin, which is why nothing else, a Space
  * above all, may be served from it.
  */
-export function phonePage(nonce: string): string {
+export function phonePage(nonce: string, files: StaticFiles): string {
+  const css = files.asset("phone.css");
   return `<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Liestro</title>
-<style nonce="${nonce}">${STYLE}</style>
+<link rel="stylesheet" nonce="${nonce}" href="${css.url}" integrity="${css.integrity}" crossorigin="anonymous">
+<link rel="icon" type="image/svg+xml" href="${files.asset("icon.svg").url}">
+<link rel="manifest" href="${files.asset("manifest.webmanifest").url}">
 </head>
 <body>
 <header><h1>Liestro</h1><select id="sessions" aria-label="세션"></select><button id="new">새 세션</button></header>
 <p id="message" role="status"></p>
+<form id="join" hidden><label>등록 주소나 코드 <input name="code" required autocomplete="off"></label><button>이 기기 등록</button></form>
 <main id="app" hidden>
   <section><h2 id="status"></h2>
     <div class="row"><button id="pause">일시정지</button><button id="resume">다시 시작</button><button id="stop" class="risky">세션 종료</button>
@@ -39,7 +70,7 @@ export function phonePage(nonce: string): string {
     <label>쓰는 도구 <select name="use"><option value="anthropic model.call">Anthropic 모델</option><option value="openai model.call">OpenAI 모델</option>
     <option value="local model.call">직접 띄운 모델</option><option value="connector connector.call">Gmail, GitHub 연결</option><option value="chromium browser.fill_credential">브라우저 로그인</option></select></label>
     <label>값 <input name="value" type="password" required autocomplete="off"></label><button>저장</button></form></section>
-  <section><h2>기기</h2><div class="row"><button id="pair">기기 추가</button><button id="forget" class="risky">이 기기 끊기</button></div><p id="code"></p></section>
+  <section><h2>기기</h2><div class="row"><button id="pair">기기 추가</button><button id="push" hidden>알림 켜기</button><button id="quiet" hidden>알림 끄기</button><button id="forget" class="risky">이 기기 끊기</button></div><p id="code"></p></section>
 </main>
 <dialog id="output"><pre></pre><form method="dialog"><button>닫기</button></form></dialog>
 <script nonce="${nonce}">${SCRIPT}</script>
@@ -60,12 +91,33 @@ textarea, form input:not([type=time]) { width: 100%; } textarea { min-height: 5r
 @media (prefers-color-scheme: dark) { .risky { color: #ffb4ab; } }
 `;
 
+const ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1f2937"/>' +
+  '<path d="M22 14v32h22" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+/**
+ * Shows that a push came, and opens the page. A push of this server is empty, so the words are fixed.
+ * It answers no request and keeps nothing: an old copy of this page must not outlive its server's.
+ */
+const SERVICE_WORKER = `
+"use strict";
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("push", (event) => {
+  event.waitUntil(self.registration.showNotification("Liestro", { body: "확인할 일이 있습니다.", tag: "liestro", renotify: true }));
+});
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true })
+    .then((open) => (open[0] ? open[0].focus() : self.clients.openWindow("/"))));
+});
+`;
+
 /** Inside a template literal: no backquote and no dollar sign before a brace. */
 const SCRIPT = `
 "use strict";
 const $ = (id) => document.getElementById(id);
 const KEY = "liestro.credential", DEVICE = "liestro.device";
-let current = "", talk = [], reading;
+let current = "", talk = [], reading, pushKey;
 const say = (text) => { $("message").textContent = text; };
 const RISK = { read: "읽기", safe_write: "저장", external_effect: "외부에 영향", destructive: "되돌릴 수 없음" };
 const STATE = { awaiting_approval: "승인 대기", queued: "대기 중", running: "실행 중", succeeded: "완료", failed: "실패", cancelled: "취소함",
@@ -236,6 +288,41 @@ $("forget").onclick = () => {
   });
 };
 
+const canPush = "serviceWorker" in navigator && "PushManager" in window;
+const subscribed = async () => {
+  const worker = canPush && await navigator.serviceWorker.getRegistration();
+  return worker ? worker.pushManager.getSubscription() : null;
+};
+/** Offers notices where the server has them, and tells it when the browser has changed the address. */
+async function preparePush() {
+  pushKey = (await api("GET", "/v1/push")).publicKey;
+  const held = await subscribed();
+  $("push").hidden = !pushKey || Boolean(held);
+  $("quiet").hidden = !held;
+  if (pushKey && held) await api("POST", "/v1/push", { endpoint: held.endpoint });
+}
+$("push").onclick = () => run(async () => {
+  if (!canPush) throw new Error("이 브라우저에서는 알림을 받을 수 없습니다. iPhone과 iPad에서는 홈 화면에 추가한 뒤 그 아이콘으로 여세요.");
+  // first, because a browser asks only right after a press
+  if (await Notification.requestPermission() !== "granted") throw new Error("알림이 막혀 있습니다. 브라우저 설정에서 허용한 뒤 다시 시도하세요.");
+  await navigator.serviceWorker.register("/sw.js");
+  const { pushManager } = await navigator.serviceWorker.ready;
+  await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey });
+  await preparePush();
+  say("화면을 닫아 두어도 알림이 옵니다.");
+});
+$("quiet").onclick = () => run(async () => {
+  await api("DELETE", "/v1/push");
+  const held = await subscribed();
+  if (held) await held.unsubscribe();
+  await preparePush();
+});
+$("join").onsubmit = (event) => {
+  event.preventDefault();
+  const code = event.target.code.value.split("#pair=").pop().trim();
+  run(async () => { keep(await api("POST", "/v1/pair", { code })); location.reload(); });
+};
+
 function keep({ credential, deviceId }) { localStorage.setItem(KEY, credential); localStorage.setItem(DEVICE, deviceId); }
 const renew = async () => keep(await api("POST", "/v1/renew", {}));
 
@@ -260,10 +347,15 @@ run(async () => {
     history.replaceState(null, "", "/");
     keep(await api("POST", "/v1/pair", { code: code[1] }));
   }
-  if (!localStorage.getItem(KEY)) return say("등록된 기기가 아닙니다. 서버나 다른 기기에서 만든 등록 주소로 여세요.");
+  if (!localStorage.getItem(KEY)) {
+    // an app on the home screen has a storage of its own and is not opened by an address
+    $("join").hidden = false;
+    return say("등록된 기기가 아닙니다. 서버나 다른 기기에서 만든 등록 주소를 넣으세요.");
+  }
   await renew();
   setInterval(() => run(renew), 6 * 60 * 60 * 1000);
   await refresh();
   follow();
+  await preparePush();
 });
 `;

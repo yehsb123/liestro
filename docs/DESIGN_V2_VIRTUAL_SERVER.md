@@ -274,18 +274,20 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 `packages/server-core/src` 에 있습니다.
 
 - [ ] 채팅 스트리밍, 첫 토큰 1초 이내: 코드 있음(`chat-stream.ts`, `chat-models.ts`). 시간은 재지 않음
-- [ ] 장기 기억 파일, 사람·그룹 기억: 코드 있음(`memory-tool.ts`). 기억은 세션마다 따로 저장
+- [ ] 장기 기억 파일, 사람·그룹 기억: 코드 있음(`memory-tool.ts`). 같은 사람의 세션끼리 기억을 공유
 - [ ] 파일·문서 생성과 보관: 코드 있음(`workspace-tools.ts`). 글 파일만 가능
 - [ ] 서버 브라우저, 로그인 세션 분리: 플러그인과 출구 프록시는 코드(`chromium-browser.ts`,
-  `egress-proxy.ts`), Chromium을 띄우는 부분은 계약만 있음
-- [ ] 가상 데스크톱 화면 공유(WebRTC)와 입력: 연결 절차와 입력 검사는 코드(`desktop-share.ts`), 화면과
+  `egress-proxy.ts`), Chromium 실행 옵션과 순서도 코드(`chromium-launch.ts`). Chromium이 들어 있는 Worker를
+  띄우는 부분은 계약만 있음
+- [ ] 가상 데스크톱 화면 공유(WebRTC)와 입력: 연결 절차, 주소와 입력 검사, TURN 비밀번호는 코드(`desktop-share.ts`, `desktop-network.ts`), 화면과
   WebRTC 연결은 계약만 있음
 - [ ] 코딩 에이전트 실행과 검증: 파일 쓰기와 문법 검사까지. 코드 실행은 `CLAUDE.md` 규칙 1을 고친 뒤에 가능
 - [ ] 서브에이전트 병렬 작업: 코드 있음(`agents.ts`, `task-pump.ts`)
-- [ ] 예약 작업과 알림: 코드 있음(`schedules.ts`, `notifications.ts`). 알림은 화면을 열어 둔 동안만 도착
+- [ ] 예약 작업과 알림: 코드 있음(`schedules.ts`, `notifications.ts`, `web-push.ts`). 화면을 닫은 동안의 알림은 웹 푸시를
+  켰을 때만 도착하며 실제 푸시 서비스로 시험하지 않음
 - [ ] 작은 웹앱(Space) 생성: 스크립트 없는 HTML과 CSS만(`space-server.ts`)
 - [ ] 승인 카드와 감사 기록: 코드 있음(`http-api.ts`, `phone-page.ts`). 화면에는 승인 카드만 있고 감사
   기록은 API로만 조회. 승인할 때 폰 잠금 확인은 자리만 있음
 - [ ] Gmail·GitHub 같은 외부 연결: 요청을 만들고 토큰을 빌려주는 부분은 코드(`connectors.ts`), 보내는
   Worker는 계약만 있음. Gmail 로그인 절차 없음
-- [ ] 폰 앱에서 전부 조작: 웹 화면 코드 있음(`phone-page.ts`). 데스크톱 화면 보기와 설치형 앱은 없음
+- [ ] 폰 앱에서 전부 조작: 웹 화면과 홈 화면 추가용 설정은 코드 있음(`phone-page.ts`). 데스크톱 화면 보기는 없음

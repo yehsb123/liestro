@@ -59,9 +59,9 @@ export class DockerSandboxHost {
   constructor(readonly deps: SandboxDeps) {}
 
   /** Rejects when there is no isolated container to be had, whatever the reason. */
-  async open(sessionId: string, tool: SandboxTool): Promise<DockerSandboxExecutor> {
+  async open(sessionId: string, tool: SandboxTool, ownerId?: string): Promise<DockerSandboxExecutor> {
     const { docker, image, installationId, isolationKey, identityFor, clock } = this.deps;
-    const spec = workerSpec({ profile: sandboxProfileOf(tool.handles), image, sessionId });
+    const spec = workerSpec({ profile: sandboxProfileOf(tool.handles), image, sessionId, ownerId });
     const workerId = `w-${randomUUID()}`;
     const labels = {
       [INSTALLATION]: installationId,
@@ -144,7 +144,9 @@ export class DockerSandboxHost {
     const { docker } = this.deps;
     for (const mount of spec.mounts) {
       if (mount.type !== "volume") continue;
-      await docker.must(["volume", "create", "--label", `${SESSION}=${labels[SESSION]}`, mount.volume]);
+      // memories outlive the session, so whoever clears a session's volumes by its label must not find them
+      const label = spec.profile === "memory" ? `${INSTALLATION}=${labels[INSTALLATION]}` : `${SESSION}=${labels[SESSION]}`;
+      await docker.must(["volume", "create", "--label", label, mount.volume]);
       await docker.must([
         "run", "--rm", "--pull", "never",
         ...Object.entries(labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]),
@@ -246,7 +248,7 @@ export async function runInSandbox(
 ): Promise<DispatchResult> {
   let executor: SandboxExecutor;
   try {
-    executor = await sandboxes.open(sessionId, tool);
+    executor = await sandboxes.open(sessionId, tool, (await store.load(sessionId))?.session.ownerId);
   } catch {
     const context = { now: host.clock(), actor: host.actor };
     return recordRefusal(store, sessionId, "sandbox_unavailable", { command: "task.start", taskId }, context).catch(

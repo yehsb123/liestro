@@ -123,7 +123,7 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
         deps: host.deps,
         list: () => host.list(),
         remove: (workerId) => host.remove(workerId),
-        open: (id, wanted) => hold(host.open(id, wanted)),
+        open: (id, wanted, ownerId) => hold(host.open(id, wanted, ownerId)),
       };
       return await runInSandbox(sessions, held, tool, sessionId, taskId, run);
     } catch {

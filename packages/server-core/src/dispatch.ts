@@ -6,7 +6,7 @@ import type { ExecutionAuthority, ExecutionGrant } from "./execution";
 import { identityFault, isIdentityRevoked } from "./identity";
 import { keepLease, type LeaseLoss } from "./lease";
 import type { RunningTask, SessionStore, TaskExecutor, TaskOutcome } from "./ports";
-import { SessionState, type Actor } from "./state";
+import { SessionState, type Actor, type ServerSession } from "./state";
 import { testDoublesAllowed } from "./test-doubles";
 
 /** How often a step is worked out again when another one was saved first. */
@@ -94,9 +94,9 @@ export type RunHost = {
 };
 
 /** Whether this executor may carry out this kind of action. */
-function isolated(executor: TaskExecutor, host: RunHost, sessionId: string, kind: ServerActionKind): boolean {
+function isolated(executor: TaskExecutor, host: RunHost, session: ServerSession, kind: ServerActionKind): boolean {
   if (!host.authority) return testDoublesAllowed();
-  return host.authority.workerBehind(executor.isolation, sessionId, kind) !== undefined;
+  return host.authority.workerBehind(executor.isolation, session, kind) !== undefined;
 }
 
 /**
@@ -119,8 +119,9 @@ export async function runTask(
 ): Promise<DispatchResult> {
   const context = (): CommandContext => ({ now: host.clock(), actor: host.actor });
   try {
-    const waiting = (await store.load(sessionId))?.tasks.find((t) => t.id === taskId);
-    if (waiting && !isolated(executor, host, sessionId, waiting.action.kind)) {
+    const state = await store.load(sessionId);
+    const waiting = state?.tasks.find((t) => t.id === taskId);
+    if (state && waiting && !isolated(executor, host, state.session, waiting.action.kind)) {
       return await recordRefusal(store, sessionId, "executor_not_isolated", { command: "task.start", taskId }, context());
     }
 

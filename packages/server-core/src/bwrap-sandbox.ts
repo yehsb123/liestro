@@ -112,9 +112,9 @@ export class BwrapSandboxHost implements SandboxHost {
   }
 
   /** Rejects when there is no isolated worker to be had, whatever the reason. */
-  async open(sessionId: string, tool: SandboxTool): Promise<BwrapSandboxExecutor> {
+  async open(sessionId: string, tool: SandboxTool, ownerId?: string): Promise<BwrapSandboxExecutor> {
     const { isolationKey, identityFor, clock } = this.deps;
-    const spec = await this.specFor(sessionId, sandboxProfileOf(tool.handles));
+    const spec = await this.specFor(sessionId, sandboxProfileOf(tool.handles), ownerId);
     const workerId = `b-${randomUUID()}`;
     try {
       const worker = await this.startIsolated(workerId, spec);
@@ -205,9 +205,9 @@ export class BwrapSandboxHost implements SandboxHost {
     return this.system;
   }
 
-  private async specFor(sessionId: string, profile: "code" | "memory" = "code"): Promise<WorkerSpec> {
+  private async specFor(sessionId: string, profile: "code" | "memory" = "code", ownerId?: string): Promise<WorkerSpec> {
     const { image } = await this.theSystem();
-    return workerSpec({ profile, image, sessionId });
+    return workerSpec({ profile, image, sessionId, ownerId });
   }
 
   private async startIsolated(workerId: string, spec: WorkerSpec): Promise<StartedWorker> {

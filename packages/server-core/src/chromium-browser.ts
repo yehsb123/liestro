@@ -192,12 +192,9 @@ function failure(error: unknown): { status: "failed"; reason: "timeout" | "crash
 }
 
 /**
- * Starts one Chromium in a worker made from `spec` and hands over its page. The implementation is
- * still to be written; it has to:
- * - use Playwright's `launchPersistentContext` with the profile in `/home/worker` and with
- *   `proxy.server` set to the spec's proxy, leave Chromium's own sandbox on, and allow no download
- * - join the worker only to the internal network of the egress proxy
- * - report in `observed` what it read back from the running worker, not the spec it was given
+ * Starts one Chromium in a worker made from `spec` and hands over its page. `createBrowserLauncher`
+ * is one, and leaves open only what runs the worker. `observed` is what was read back from the
+ * running worker, not the spec it was given.
  */
 export interface BrowserLauncher {
   launch(input: { sessionId: string; workerId: string; spec: WorkerSpec }): Promise<{

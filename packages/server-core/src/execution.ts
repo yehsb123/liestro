@@ -10,7 +10,7 @@ import { isIdentityRevoked, workerFault, type WorkerIdentity } from "./identity"
 import { openIsolationProof, type IsolationReport } from "./isolation-proof";
 import { policyVersion } from "./policy";
 import type { RunningTask, SessionStore } from "./ports";
-import { SessionState } from "./state";
+import { SessionState, type ServerSession } from "./state";
 import { subjectsOf } from "./subjects";
 
 /** How long a worker has between being handed a task and acting on it. */
@@ -103,9 +103,13 @@ export class ExecutionAuthority {
   }
 
   /** The isolated worker a proof speaks for, if it is fit for this action in this session now. */
-  workerBehind(proof: unknown, sessionId: string, action: ServerActionKind): IsolationReport | undefined {
+  workerBehind(
+    proof: unknown,
+    session: Pick<ServerSession, "id" | "ownerId">,
+    action: ServerActionKind,
+  ): IsolationReport | undefined {
     const { isolationKey, clock } = this.deps;
-    return openIsolationProof(proof, { key: isolationKey, sessionId, action, now: clock() });
+    return openIsolationProof(proof, { key: isolationKey, sessionId: session.id, ownerId: session.ownerId, action, now: clock() });
   }
 
   /** One grant for a task that is running, made out to the worker in the proof. Never a second one. */
@@ -116,7 +120,7 @@ export class ExecutionAuthority {
       if (!running.ok) return running;
       const { task, state } = running;
       const { action } = task;
-      const worker = this.workerBehind(request.isolation, sessionId, action.kind);
+      const worker = this.workerBehind(request.isolation, state.session, action.kind);
       if (!worker) return refused("executor_not_isolated");
 
       const names = {

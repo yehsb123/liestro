@@ -15,7 +15,11 @@ import {
   encodeCredential,
   revokeAccess,
   signIdentity,
+  vapidKey,
   withNotices,
+  WebPush,
+  type ApiDeps,
+  type PushSubscriptionRecord,
   type Schedule,
   type SessionView,
 } from "./index";
@@ -34,7 +38,7 @@ afterEach(async () => {
   }
 });
 
-async function setup(confirmPresence?: () => Promise<boolean>) {
+async function setup(confirmPresence?: () => Promise<boolean>, more: Partial<ApiDeps> = {}) {
   const world = createWorld({ stateDir: "/nonexistent", installationId: "test" });
   const newKey = () => createSecretKey(randomBytes(32));
   const keys = { user: newKey(), agent: newKey(), system: newKey(), worker: newKey() };
@@ -73,6 +77,7 @@ async function setup(confirmPresence?: () => Promise<boolean>) {
     revoke: async (subject, by) => revokeAccess({ ledger, sessions, system: await system(), clock }, subject, by),
     confirmPresence,
     say: (line) => void said.push(line),
+    ...more,
   });
   const server = createServer(handler);
   servers.push(server);
@@ -241,5 +246,53 @@ describe("the way in over HTTP", () => {
     expect(script?.[1]).toBe(nonce);
     // only parsed, to find a broken escape in the template it comes from
     expect(() => new Function(script?.[2] ?? "(")).not.toThrow();
+  });
+
+  it("lets a cache keep the static files, and nothing that is about somebody", async () => {
+    const { base, owner } = await setup();
+    const kept = async (path: string) => (await fetch(base + path)).headers.get("cache-control");
+    const page = await (await fetch(`${base}/`)).text();
+    const css = /href="(\/assets\/phone\.[0-9a-f]{16}\.css)"/.exec(page)?.[1] ?? "";
+    expect(await kept(css)).toBe("public, max-age=31536000, immutable");
+    expect(await kept("/sw.js")).toBe("no-cache");
+    expect(await kept("/manifest.webmanifest")).toBe("no-cache");
+    for (const path of ["/", "/health", "/assets/gone.css", "/v1/sessions"]) expect(await kept(path), path).toBe("no-store");
+    expect((await owner.call("GET", "/v1/sessions")).headers.get("cache-control")).toBe("no-store");
+
+    const worker = await (await fetch(`${base}/sw.js`)).text();
+    expect(() => new Function(worker)).not.toThrow();
+  });
+
+  it("takes the static files from a CDN, and still nothing else", async () => {
+    const { base } = await setup(undefined, { assetUrl: "https://cdn.example" });
+    const response = await fetch(`${base}/`);
+    expect(await response.text()).toMatch(/href="https:\/\/cdn\.example\/assets\/phone\.[0-9a-f]{16}\.css" integrity="sha256-/);
+    const policy = response.headers.get("content-security-policy") ?? "";
+    expect(policy).toContain("img-src https://cdn.example;");
+    expect(policy).toContain("worker-src 'self'");
+    expect(/script-src ([^;]*)/.exec(policy)?.[1]).not.toContain("cdn");
+  });
+
+  it("keeps the address of a device that wants to be woken, until it is withdrawn", async () => {
+    const endpoint = "https://fcm.googleapis.com/fcm/send/abc";
+    const off = await setup();
+    expect((await off.owner.ask("GET", "/v1/push")).body).toEqual({ publicKey: null });
+    expect((await off.owner.ask("POST", "/v1/push", { endpoint })).status).toBe(409);
+
+    const held = new Map<string, PushSubscriptionRecord>();
+    const key = vapidKey("11".repeat(32));
+    const push = new WebPush({
+      store: { put: async (id, record) => void held.set(id, record), list: async () => [...held.values()], delete: async (id) => held.delete(id) },
+      key, contact: "mailto:ops@example.com", isWithdrawn: async () => false, clock: off.clock, say: () => undefined,
+      send: async () => 201,
+    });
+    const { owner, as } = await setup(undefined, { push });
+    expect((await as(undefined).ask("GET", "/v1/push")).status).toBe(401);
+    expect((await owner.ask("GET", "/v1/push")).body).toEqual({ publicKey: key.publicKey });
+    expect((await owner.ask("POST", "/v1/push", { endpoint: "https://127.0.0.1/x" })).status).toBe(400);
+    expect((await owner.ask("POST", "/v1/push", { endpoint })).status).toBe(200);
+    expect([...held.values()]).toMatchObject([{ ownerId: "owner", deviceId: "phone", endpoint }]);
+    await owner.ask("POST", "/v1/devices/phone/revoke");
+    expect(held.size).toBe(0);
   });
 });

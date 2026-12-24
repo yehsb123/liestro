@@ -82,12 +82,21 @@ const LIMITS: Record<WorkerProfile, WorkerSpec["limits"]> = {
   connector: { memoryMb: 256, cpus: 0.5, pids: 64, shmMb: 16 },
 };
 
-/** The spec for one session's worker. Its volume belongs to that session and that profile alone. */
-export function workerSpec(input: { profile: WorkerProfile; image: string; sessionId: string }): WorkerSpec {
-  const { profile, image, sessionId } = input;
+/**
+ * The spec for one session's worker. Its volume belongs to that session and that profile alone, with
+ * one exception: a memory worker gets the volume of the session's owner, so that what a person had
+ * remembered in one session is found in their next. `ownerId` has to come from the saved session.
+ * Without it a memory worker gets a volume that `openIsolationProof` does not accept.
+ */
+export function workerSpec(input: { profile: WorkerProfile; image: string; sessionId: string; ownerId?: string }): WorkerSpec {
+  const { profile, image, sessionId, ownerId } = input;
   const web = profile === "browser" || profile === "desktop";
   const networked = NETWORKED.has(profile);
-  const volume = `doom-${profile}-${digestOf("doom.volume.v1", { sessionId, profile }).slice(0, 32)}`;
+  const whose =
+    profile === "memory" && ownerId !== undefined
+      ? digestOf("liestro.owner.volume.v1", { ownerId, profile })
+      : digestOf("doom.volume.v1", { sessionId, profile });
+  const volume = `doom-${profile}-${whose.slice(0, 32)}`;
   return WorkerSpec.parse({
     profile,
     image,

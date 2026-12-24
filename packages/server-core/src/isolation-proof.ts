@@ -75,11 +75,12 @@ export function sandboxProfileOf(handles: readonly ServerActionKind[]): "code" |
 /**
  * The report, if the host signed it and the worker is isolated the way this session and this
  * action need. `WorkerSpec` alone would let through a volume that belongs to the database or
- * another session, so the spec has to equal the one this package works out.
+ * another session, so the spec has to equal the one this package works out. `ownerId` is the
+ * session's owner as it was saved, and decides whose memories a memory worker may hold.
  */
 export function openIsolationProof(
   proof: unknown,
-  need: { key: KeyObject; sessionId: string; action: ServerActionKind; now: string },
+  need: { key: KeyObject; sessionId: string; ownerId: string; action: ServerActionKind; now: string },
 ): IsolationReport | undefined {
   const parsed = IsolationProof.safeParse(proof);
   if (!parsed.success) return undefined;
@@ -93,6 +94,6 @@ export function openIsolationProof(
   const at = Date.parse(need.now);
   if (!(from <= at && at < until) || until - from > MAX_ISOLATION_PROOF_TTL_MS) return undefined;
 
-  const wanted = workerSpec({ profile, image: report.spec.image, sessionId: need.sessionId });
+  const wanted = workerSpec({ profile, image: report.spec.image, sessionId: need.sessionId, ownerId: need.ownerId });
   return canonicalJson(report.spec) === canonicalJson(wanted) ? report : undefined;
 }

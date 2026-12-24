@@ -2,6 +2,28 @@
 
 Updated at the end of each phase.
 
+## Caching, TLS proxy, memory per person, web push and launch contracts (2026-12-25): see ADR 0013
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm. The 299 tests
+that were reported to pass before it have not been run again on it, and neither have the new ones.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm test:integration:bwrap   # has one new case, a memory shared by two sessions
+```
+
+- Written in `@particle/server-core`: `static-files.ts`, `front.ts`, `web-push.ts`, `chromium-launch.ts`
+  and `desktop-network.ts`. The phone's page has a manifest, a service worker and buttons for notices.
+- Written elsewhere: `deploy/Caddyfile` and `docs/CDN_AND_PROXY.md`. `server-main.ts` reads five new
+  settings, all optional.
+- Memory now belongs to a person. For that the stand-in for a sandbox in `server-process.test.ts` was
+  changed to take the owner. No earlier assertion was changed.
+- A contract only: what runs the browser's worker (`BrowserWorkers`), the WebRTC peer with its desktop,
+  and the worker that sends a connector's request. The phone's page cannot show a desktop yet.
+- Not tried: a real push service, a real CDN, Caddy with a certificate, a phone.
+
 ## HTTP entry, models, agents, schedules, Spaces and outside contracts (2026-12-25): see ADR 0012
 
 **Not verified, so not done.** The session that wrote this was not allowed to run pnpm. No test,

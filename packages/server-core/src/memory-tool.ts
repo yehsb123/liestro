@@ -4,7 +4,7 @@ import { MAX_ACTION_TEXT, type MemorySubject } from "./actions";
 import type { SandboxTool } from "./docker-sandbox";
 import { MAX_MEMORIES, MAX_MEMORY_RESULTS, MemoryEntry } from "./memory-files";
 
-/** Where a memory worker keeps its entries. The volume belongs to one session's memory alone. */
+/** Where a memory worker keeps its entries. The volume belongs to one person's memory alone. */
 const MEMORY_DIR = "/workspace/memory";
 
 /** Below the 1 MB at which a sandbox ends a worker for printing too much. */
@@ -142,8 +142,9 @@ const PROGRAM = String.raw`
 const subject = (about: MemorySubject | undefined) => (about ? [JSON.stringify(about)] : []);
 
 /**
- * Saves and searches one session's long-term memory in a worker of its own. What it prints is kept
- * by the host's `saveOutput`, so the task ends with an `outputRef` and not with the memories.
+ * Saves and searches one person's long-term memory in a worker of its own. All sessions of that person
+ * share it, and two of them may write at once: every entry is a file with a name of its own. What it
+ * prints is kept by the host's `saveOutput`, so the task ends with an `outputRef` and not with the memories.
  */
 export const memoryTool: SandboxTool = {
   name: "memory",
