@@ -12,6 +12,7 @@ import {
   bwrapCandidate,
   cgroupLimits,
   dockerCandidate,
+  memoryTool,
   reconcile,
   revokeAccess,
   selectSandbox,
@@ -218,6 +219,22 @@ describe("a real bubblewrap worker", () => {
     expect(world.outputs.get("again")).toBe("hello\n");
     expect(world.outputs.has("peek")).toBe(false);
     expect((await world.task(other, "peek"))?.status).toBe("failed");
+  });
+
+  it("keeps memories for a later search, where code of the same session cannot see them", async () => {
+    const sessionId = newSession();
+    const people = await world.openFor(sessionId);
+    await people.ready("save", { kind: "memory.save", text: "회의는 화요일" });
+    expect(await world.run(sessionId, "save", memoryTool)).toBe("ok");
+
+    const action = { kind: "memory.search", query: "회의" };
+    await people.send(people.agent, { type: "task.submit", taskId: "find", action, reasonSummary: "integration test" });
+    expect(await world.run(sessionId, "find", memoryTool)).toBe("ok");
+    expect(JSON.parse(world.outputs.get("find") ?? "")).toMatchObject({ entries: [{ text: "회의는 화요일" }], unreadable: 0 });
+
+    await people.ready("peek", writing("peek"));
+    expect(await world.run(sessionId, "peek", script("ls -A /workspace"))).toBe("ok");
+    expect(world.outputs.get("peek")).toBe("");
   });
 
   it("is handed the words of a command as they are, and none of them is read by a shell", async () => {

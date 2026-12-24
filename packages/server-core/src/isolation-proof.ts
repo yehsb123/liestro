@@ -34,13 +34,13 @@ export function signIsolation(report: IsolationReport, key: KeyObject): Isolatio
   return { report, mac: macOf(PURPOSE, report, key) };
 }
 
-/** Where each action has to run. Memory has no worker of its own yet, so it cannot run for real. */
-const PROFILE_OF: Record<ServerActionKind, WorkerProfile | undefined> = {
+/** Where each action has to run. Memory has a worker of its own, so code a model wrote cannot read it. */
+const PROFILE_OF: Record<ServerActionKind, WorkerProfile> = {
   "file.read": "code",
   "file.write": "code",
   "file.delete": "code",
-  "memory.search": undefined,
-  "memory.save": undefined,
+  "memory.search": "memory",
+  "memory.save": "memory",
   "browser.read": "browser",
   "browser.open": "browser",
   "browser.click": "browser",
@@ -56,8 +56,18 @@ const PROFILE_OF: Record<ServerActionKind, WorkerProfile | undefined> = {
   "space.delete": "space",
 };
 
-export function profileOf(kind: ServerActionKind): WorkerProfile | undefined {
+export function profileOf(kind: ServerActionKind): WorkerProfile {
   return PROFILE_OF[kind];
+}
+
+/** The one profile a tool's worker is started with. Throws for one that no sandbox can start yet. */
+export function sandboxProfileOf(handles: readonly ServerActionKind[]): "code" | "memory" {
+  const [profile, ...others] = new Set(handles.map(profileOf));
+  if (others.length > 0) throw new Error("a tool works in one kind of worker only");
+  if (profile !== "code" && profile !== "memory") {
+    throw new Error("only workers without a network can be started, there is no egress proxy");
+  }
+  return profile;
 }
 
 /**
@@ -74,7 +84,7 @@ export function openIsolationProof(
   const { report, mac } = parsed.data;
   if (!macMatches(mac, PURPOSE, report, need.key)) return undefined;
   const profile = PROFILE_OF[need.action];
-  if (report.sessionId !== need.sessionId || profile === undefined || report.spec.profile !== profile) return undefined;
+  if (report.sessionId !== need.sessionId || report.spec.profile !== profile) return undefined;
 
   const from = Date.parse(report.observedAt);
   const until = Date.parse(report.expiresAt);

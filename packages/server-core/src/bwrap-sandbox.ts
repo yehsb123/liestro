@@ -24,7 +24,7 @@ import { digestOf } from "./digest";
 import type { SandboxTool, WorkerContainer } from "./docker-sandbox";
 import type { ExecutionAuthority, ExecutionGrant } from "./execution";
 import type { WorkerIdentity } from "./identity";
-import { MAX_ISOLATION_PROOF_TTL_MS, profileOf, signIsolation, type IsolationProof } from "./isolation-proof";
+import { MAX_ISOLATION_PROOF_TTL_MS, sandboxProfileOf, signIsolation, type IsolationProof } from "./isolation-proof";
 import type { RunningTask, TaskOutcome } from "./ports";
 import { SandboxUnavailable, type SandboxExecutor, type SandboxHost } from "./sandbox";
 import { workerSpec, type WorkerSpec } from "./worker-isolation";
@@ -52,7 +52,7 @@ export type BwrapDeps = {
   identityFor: (workerId: string, sessionId: string) => Promise<WorkerIdentity>;
   clock: () => string;
   /** The same as for Docker: asked only while the worker has access, and the text is not to be trusted. */
-  saveOutput?: (task: RunningTask, text: string) => Promise<string | undefined>;
+  saveOutput?: (task: RunningTask, text: string, sessionId: string) => Promise<string | undefined>;
   taskTimeoutMs?: number;
   bin?: string;
   limits?: WorkerLimits;
@@ -114,10 +114,7 @@ export class BwrapSandboxHost implements SandboxHost {
   /** Rejects when there is no isolated worker to be had, whatever the reason. */
   async open(sessionId: string, tool: SandboxTool): Promise<BwrapSandboxExecutor> {
     const { isolationKey, identityFor, clock } = this.deps;
-    if (tool.handles.length === 0 || tool.handles.some((kind) => profileOf(kind) !== "code")) {
-      throw new Error("only workers without a network can be started, there is no egress proxy");
-    }
-    const spec = await this.specFor(sessionId);
+    const spec = await this.specFor(sessionId, sandboxProfileOf(tool.handles));
     const workerId = `b-${randomUUID()}`;
     try {
       const worker = await this.startIsolated(workerId, spec);
@@ -208,9 +205,9 @@ export class BwrapSandboxHost implements SandboxHost {
     return this.system;
   }
 
-  private async specFor(sessionId: string): Promise<WorkerSpec> {
+  private async specFor(sessionId: string, profile: "code" | "memory" = "code"): Promise<WorkerSpec> {
     const { image } = await this.theSystem();
-    return workerSpec({ profile: "code", image, sessionId });
+    return workerSpec({ profile, image, sessionId });
   }
 
   private async startIsolated(workerId: string, spec: WorkerSpec): Promise<StartedWorker> {
@@ -474,7 +471,7 @@ export class BwrapSandboxExecutor implements SandboxExecutor {
     // keeping the result is a use of something protected, and access may have been withdrawn since
     const allowed = await authority.access(grant, this.identity);
     if (!allowed.ok) return { ok: false, message: `the result was not kept: ${allowed.code}`, unknown: true };
-    const outputRef = await saveOutput?.(task, stdout);
+    const outputRef = await saveOutput?.(task, stdout, redeemed.claims.sessionId);
     return { ok: true, ...(outputRef !== undefined ? { outputRef } : {}) };
   }
 }

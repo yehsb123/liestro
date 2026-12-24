@@ -8,6 +8,7 @@
   "exports": { ".": "./src/index.ts", "./server": "./src/server-store.ts" },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "server": "node --import tsx src/server-main.ts",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts"
   },

@@ -7,7 +7,7 @@ import { containerFaults, createArgs } from "./docker-container";
 import { recordRefusal, runTask, type DispatchResult, type RunHost } from "./dispatch";
 import type { ExecutionAuthority, ExecutionGrant } from "./execution";
 import type { WorkerIdentity } from "./identity";
-import { MAX_ISOLATION_PROOF_TTL_MS, profileOf, signIsolation, type IsolationProof } from "./isolation-proof";
+import { MAX_ISOLATION_PROOF_TTL_MS, sandboxProfileOf, signIsolation, type IsolationProof } from "./isolation-proof";
 import type { RunningTask, SessionStore, TaskExecutor, TaskOutcome } from "./ports";
 import type { SandboxExecutor, SandboxHost } from "./sandbox";
 import { workerSpec, type WorkerSpec } from "./worker-isolation";
@@ -44,7 +44,7 @@ export type SandboxDeps = {
    * Keeps what a task printed and answers the name it was saved under. It is asked only while the
    * worker still has access. The text comes out of the sandbox and is not to be trusted.
    */
-  saveOutput?: (task: RunningTask, text: string) => Promise<string | undefined>;
+  saveOutput?: (task: RunningTask, text: string, sessionId: string) => Promise<string | undefined>;
   taskTimeoutMs?: number;
 };
 
@@ -61,10 +61,7 @@ export class DockerSandboxHost {
   /** Rejects when there is no isolated container to be had, whatever the reason. */
   async open(sessionId: string, tool: SandboxTool): Promise<DockerSandboxExecutor> {
     const { docker, image, installationId, isolationKey, identityFor, clock } = this.deps;
-    if (tool.handles.length === 0 || tool.handles.some((kind) => profileOf(kind) !== "code")) {
-      throw new Error("only workers without a network can be started, there is no egress proxy");
-    }
-    const spec = workerSpec({ profile: "code", image, sessionId });
+    const spec = workerSpec({ profile: sandboxProfileOf(tool.handles), image, sessionId });
     const workerId = `w-${randomUUID()}`;
     const labels = {
       [INSTALLATION]: installationId,
@@ -210,9 +207,11 @@ export class DockerSandboxExecutor implements TaskExecutor {
     if (redeemed.claims.tool !== this.tool.name || !sameAction(redeemed.task.action, task.action)) return refused("grant_invalid");
     const { action } = redeemed.task;
 
+    const argv = this.tool.argv(action);
+    if (argv.length === 0) return { ok: false, message: "nothing was done, the command cannot be handed to the sandbox" };
     const user = `${this.spec.uid}:${this.spec.uid}`;
     const { code, stdout } = await docker.run(
-      ["exec", "--interactive", "--user", user, "--workdir", "/workspace", `liestro-${this.workerId}`, ...this.tool.argv(action)],
+      ["exec", "--interactive", "--user", user, "--workdir", "/workspace", `liestro-${this.workerId}`, ...argv],
       { input: this.tool.input?.(action), timeoutMs: taskTimeoutMs },
     );
     if (code !== 0) {
@@ -224,7 +223,7 @@ export class DockerSandboxExecutor implements TaskExecutor {
     // keeping the result is a use of something protected, and access may have been withdrawn since
     const allowed = await authority.access(grant, this.identity);
     if (!allowed.ok) return { ok: false, message: `the result was not kept: ${allowed.code}`, unknown: true };
-    const outputRef = await saveOutput?.(task, stdout);
+    const outputRef = await saveOutput?.(task, stdout, redeemed.claims.sessionId);
     return { ok: true, ...(outputRef !== undefined ? { outputRef } : {}) };
   }
 }

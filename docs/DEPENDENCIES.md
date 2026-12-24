@@ -39,8 +39,9 @@ root가 아닌 사용자로 띄우면 사용자용 systemd도 필요합니다.
 | `code` | 코딩 에이전트 | 없음 | 계획 |
 | `space` | 작은 웹앱 실행기 | 없음 | 계획 |
 
-`browser`, `desktop`, `code`, `space` 컨테이너는 `packages/server-core/src/worker-isolation.ts` 의 명세를
-통과해야 합니다. 메모리와 CPU 상한도 그 파일에 있으며 측정하지 않은 계획값입니다.
+`browser`, `desktop`, `code`, `space`, `memory` 컨테이너는 `packages/server-core/src/worker-isolation.ts` 의
+명세를 통과해야 합니다. 기억을 저장하고 찾는 `memory` 는 네트워크가 없고, 이미지나 호스트의 `/usr` 에
+Node.js가 있어야 합니다. 메모리와 CPU 상한도 그 파일에 있으며 측정하지 않은 계획값입니다.
 
 코딩 에이전트가 모델을 부르려면 네트워크가 필요합니다. 모델 호출은 제어 영역이 맡고 `code` 컨테이너에는
 파일만 넘기는 구조로 잡았습니다. 어떤 에이전트를 쓸지는 정하지 않았습니다.

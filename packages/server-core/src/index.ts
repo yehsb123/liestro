@@ -31,5 +31,8 @@ export * from "./bwrap-worker";
 export * from "./bwrap-limits";
 export * from "./bwrap-sandbox";
 export * from "./reconcile";
+export * from "./memory-tool";
+export * from "./server-process";
+export * from "./chat-stream";
 export * from "./data-areas";
 export * from "./data-lifecycle";

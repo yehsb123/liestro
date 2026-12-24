@@ -9,7 +9,7 @@ import { digestOf } from "./digest";
  * It lists what is allowed. Every object is strict, so an option nobody thought about, such as
  * `capAdd`, `devices` or `extraHosts`, is refused rather than passed on.
  */
-export const WorkerProfile = z.enum(["browser", "desktop", "code", "space"]);
+export const WorkerProfile = z.enum(["browser", "desktop", "code", "space", "memory"]);
 export type WorkerProfile = z.infer<typeof WorkerProfile>;
 
 /** A named volume or memory. A name cannot hold a slash, so it cannot be a path on the host. */
@@ -60,8 +60,8 @@ export const WorkerSpec = z
   })
   .strict()
   .superRefine((spec, ctx) => {
-    if ((spec.profile === "code" || spec.profile === "space") && spec.network !== "none") {
-      ctx.addIssue({ code: "custom", message: "code a model wrote gets no network", path: ["network"] });
+    if (spec.profile !== "browser" && spec.profile !== "desktop" && spec.network !== "none") {
+      ctx.addIssue({ code: "custom", message: "only a browser or a desktop gets a network", path: ["network"] });
     }
     if (spec.seccomp === "chromium" && spec.profile !== "browser" && spec.profile !== "desktop") {
       ctx.addIssue({ code: "custom", message: "only a profile with Chromium in it needs this", path: ["seccomp"] });
@@ -75,6 +75,7 @@ const LIMITS: Record<WorkerProfile, WorkerSpec["limits"]> = {
   desktop: { memoryMb: 3_072, cpus: 2, pids: 1_024, shmMb: 1_024 },
   code: { memoryMb: 2_048, cpus: 2, pids: 256, shmMb: 64 },
   space: { memoryMb: 512, cpus: 1, pids: 128, shmMb: 64 },
+  memory: { memoryMb: 256, cpus: 0.5, pids: 64, shmMb: 16 },
 };
 
 /** The spec for one session's worker. Its volume belongs to that session and that profile alone. */

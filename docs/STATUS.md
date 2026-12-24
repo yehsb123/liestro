@@ -2,6 +2,25 @@
 
 Updated at the end of each phase.
 
+## Server process, memory tool, chat streams and the browser path (2026-12-24): see ADR 0011
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm or node. No
+test, typecheck, worker or server process has been run on it.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm test:integration:bwrap   # has one new case, which saves and finds a memory in real workers
+```
+
+- Written in `@particle/server-core`: `memory-tool.ts`, `server-process.ts`, `chat-stream.ts` and
+  `runInBrowser` in `browser-plugin.ts`, with four new test files. No earlier test case was changed.
+- Written in `@particle/persistence`: `server-main.ts`, the process itself, which has no test.
+- Not there: HTTP, so no task or message reaches the server from outside; a model behind
+  `ChatModel` other than the mock, so the one-second target has not been measured; a real browser,
+  which needs an egress proxy first; a tool for file actions; deletion through the ledger.
+
 ## Task output files (2026-12-24)
 
 **Not verified, so not done.** The session that wrote this was not allowed to run pnpm. Run

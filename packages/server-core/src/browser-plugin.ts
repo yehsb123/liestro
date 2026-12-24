@@ -3,6 +3,8 @@ import { Identifier, SessionId } from "@particle/contracts";
 import { ServerAction, sameAction, type ServerActionKind } from "./actions";
 import { findRunningTask } from "./approval";
 import type { RefusalCode } from "./commands";
+import { recordRefusal, runTask, type DispatchResult, type RunHost } from "./dispatch";
+import { applyCommand } from "./engine";
 import type { ExecutionAuthority, ExecutionGrant } from "./execution";
 import type { WorkerIdentity } from "./identity";
 import type { IsolationProof } from "./isolation-proof";
@@ -164,6 +166,69 @@ export class BrowserPluginExecutor implements TaskExecutor {
     const message = `the credential was not entered: ${used.code}`;
     // the one refusal that comes after the plugin had the secret in its hands
     return used.code === "entry_failed" ? { ok: false, message, unknown: true } : { ok: false, message };
+  }
+}
+
+/** One browser in a worker of its own, started for one session. */
+export type OpenBrowser = {
+  plugin: BrowserPlugin;
+  worker: BrowserWorker;
+  /** Resolves only when nothing of the worker is running any more. May be called more than once. */
+  close(): Promise<void>;
+};
+
+/** What starts browser workers. Nothing real implements it: that takes an egress proxy first. */
+export interface BrowserHost {
+  /** Rejects when there is no isolated browser to be had, whatever the reason. */
+  open(sessionId: string): Promise<OpenBrowser>;
+}
+
+/**
+ * Run one task in a browser of its own, the way `runInSandbox` does for the other tools. A task
+ * that may not start, for want of an approval above all, is refused before any browser is opened.
+ * `runTask` then checks that the browser's worker is isolated and belongs to this session.
+ */
+export async function runInBrowser(
+  store: SessionStore,
+  browsers: BrowserHost,
+  sessionId: string,
+  taskId: string,
+  host: RunHost & { authority: ExecutionAuthority },
+  secrets?: SecretBroker,
+): Promise<DispatchResult> {
+  const context = () => ({ now: host.clock(), actor: host.actor });
+  const refuse = (code: RefusalCode) => recordRefusal(store, sessionId, code, { command: "task.start", taskId }, context());
+  let browser: OpenBrowser | undefined;
+  try {
+    const loaded = await store.load(sessionId);
+    if (!loaded) return { ok: false, code: "session_not_found" };
+    // only tried out: what starts the task, and saves that it did, is `runTask`
+    const trial = applyCommand(SessionState.parse(loaded), { type: "task.start", taskId }, context());
+    if (!trial.ok) return await refuse(trial.code);
+
+    const opened = await browsers.open(sessionId).catch(() => undefined);
+    if (!opened) return await refuse("sandbox_unavailable");
+    browser = opened;
+    const checked = new BrowserPluginExecutor(sessionId, opened.plugin, store, secrets, opened.worker);
+    const executor: TaskExecutor = {
+      handles: checked.handles,
+      isolation: checked.isolation,
+      execute: async (task, grant) => {
+        try {
+          return await checked.execute(task, grant);
+        } finally {
+          // when this fails the outcome does not count, because something may still be running in there
+          await opened.close();
+        }
+      },
+      cancel: () => opened.close(),
+    };
+    return await runTask(store, executor, sessionId, taskId, host);
+  } catch {
+    return { ok: false, code: "check_failed" };
+  } finally {
+    // for a task that never started
+    await browser?.close().catch(() => undefined);
   }
 }
 

@@ -7,7 +7,8 @@
 
 # For a release, pin both by digest: --build-arg NODE_IMAGE=node:22-bookworm-slim@sha256:...
 ARG NODE_IMAGE=node:22-bookworm-slim
-ARG WORKER_IMAGE=debian:bookworm-slim
+# the memory tool runs on node
+ARG WORKER_IMAGE=node:22-bookworm-slim
 
 FROM ${NODE_IMAGE} AS source
 ENV COREPACK_HOME=/opt/corepack

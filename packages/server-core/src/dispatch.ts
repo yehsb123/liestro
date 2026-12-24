@@ -18,7 +18,7 @@ const CANCEL_WAIT_MS = 15_000;
 export type DispatchResult = { ok: true; state: SessionState } | { ok: false; code: RefusalCode };
 
 /** Who the caller is, looked at again on every use: access may have been withdrawn since the login. */
-async function callerFault({ actor, now }: CommandContext, sessionId: string): Promise<RefusalCode | undefined> {
+export async function callerFault({ actor, now }: CommandContext, sessionId: string): Promise<RefusalCode | undefined> {
   return identityFault(actor, sessionId, now) ?? ((await isIdentityRevoked(actor)) ? "identity_revoked" : undefined);
 }
 
