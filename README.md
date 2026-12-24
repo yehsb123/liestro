@@ -14,6 +14,30 @@ the project Liestro grew out of. It is experimental and not ready for production
 [한국어 README](README.ko.md), [5-minute quickstart](QUICKSTART.md),
 [design document (Korean)](docs/DESIGN_V2_VIRTUAL_SERVER.md), [current status](docs/STATUS.md)
 
+## Run it with one command
+
+On any Linux machine with Docker and Compose v2, at home, in an office or in a cloud:
+
+```bash
+git clone https://github.com/yehsb123/particle-AI.git && cd particle-AI && docker compose up -d
+```
+
+Then open http://localhost:3000. This starts Particle AI with its database and a daily backup. It needs
+no API key and no settings. **The images have not been built or tried yet**; the
+[Docker document (Korean)](docs/DOCKER.md) lists what to check on a first run.
+
+The same compose file is used on-premises and in a cloud, and only the way in differs. Every port is on
+the machine's own loopback, so on a remote server you open a tunnel first:
+
+```bash
+ssh -L 3000:localhost:3000 -L 8787:localhost:8787 <server>
+```
+
+`docker compose --profile server up -d` adds the Liestro server. Its keys are made for you on the first
+start, and its container is privileged, because it has to isolate each task itself. The `tls` profile puts
+Caddy with two domains in front of it. Sizes are [below](#server-sizes); backups, image tags and publishing
+to a registry are in the Docker document.
+
 ## The name
 
 Liestro is the name given to a personal server from which you hand work to several AI models and
@@ -91,15 +115,17 @@ against real usage once the server is built.
 | High performance | 8 vCPU | 16 GB | 160 GB SSD | Virtual desktop alongside several tasks |
 
 The target operating system is Linux. The figures assume models are called through an external API;
-the GPU and memory needed to run a model on the server are not included.
+the GPU and memory needed to run a model on the server are not included. They are the same on-premises and
+in a cloud. Building the images takes more memory and disk than running them, so on a small machine pull
+them from a registry instead.
 
 ## Dependencies
 
 | Group | Items |
 |---|---|
-| Needed to run it today | Node.js 20.12 or later, pnpm 10 |
+| Needed to run it today | Docker with Compose v2, or Node.js 20.12 or later with pnpm 10 |
 | Main libraries | TypeScript 5, Next.js 15, React 19, Fastify 5, Zod 3 |
-| Optional | Docker, PostgreSQL 16, Kafka 3.9, a model provider's API key |
+| Optional | PostgreSQL 16, Kafka 3.9, a model provider's API key |
 | Planned for the virtual server | Docker Compose, PostgreSQL, Chromium, Playwright, Xvfb, Openbox |
 
 Locked versions, run profiles and how to produce an SBOM are in the
@@ -183,7 +209,7 @@ Ports and settings come from env (`PORT`, `DM_PORT`, …) and are passed through
 every variable the code reads, and nothing it does not.
 
 No API key is required — the runtime uses a deterministic mock provider by default.
-To enable a real provider, copy `.env.example` to `.env` and fill in a key.
+To enable a real provider, copy `.env.example` to `.env`, take the `#` off a key's line and fill it in.
 
 ## Browser extension (Concept v2)
 
@@ -495,15 +521,14 @@ and the page layer additionally by what it refuses to describe (`isSecretField` 
 ## Persistence (optional)
 
 With `DATABASE_URL` set the runtime stores events and snapshots in Postgres (Drizzle +
-postgres-js); with it empty it runs on in-memory stores and deterministic replay. By default the
-compose file brings up that Postgres and nothing else, and runtime and web stay in your terminal.
-`docker compose --profile app up --build` also builds and starts those two as images, on
-`127.0.0.1:8787` and `127.0.0.1:3000`. The image build has not been tried yet.
+postgres-js); with it empty it runs on in-memory stores and deterministic replay. To work on the code,
+name the service and only that Postgres starts, while runtime and web stay in your terminal. Without a
+name `docker compose up -d` starts [everything](#run-it-with-one-command), and takes ports 3000 and 8787.
 
 ```bash
 docker compose up -d postgres    # start (postgres:16-alpine, same image and settings as CI)
 docker compose down              # stop; the named volume dm_pgdata keeps the data
-docker compose down -v           # stop and throw the data away
+docker compose down -v           # stop and throw away the data, the backups and the Liestro server's keys
 ```
 
 Then point the runtime at it and start as usual:
@@ -527,7 +552,7 @@ record of what you did, and published on every interface it would offer that rec
 password of `dm`, to every machine on the same network. `DM_PG_PASSWORD` sets the password, with
 `dm` as the default so the `DATABASE_URL` above keeps working. Postgres reads it only when it
 initialises the volume, so changing it on a database that already exists needs
-`docker compose down -v` (which throws the data away) or an `ALTER ROLE` — otherwise the database
+`docker compose down -v` (which throws away the data, the backups and the Liestro server's keys) or an `ALTER ROLE` — otherwise the database
 goes on asking for the old one and the runtime's connection is refused with no sign of why.
 
 ## Architecture

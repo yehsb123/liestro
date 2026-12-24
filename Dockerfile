@@ -1,9 +1,11 @@
-# Three images from one file:
+# Four images from one file:
 #   docker build --target runtime -t liestro-runtime .
 #   docker build --target web     -t liestro-web .
+#   docker build --target server  -t liestro-server .
 #   docker build --target worker  -t liestro-worker .
-# `docker compose --profile app build` makes the first two. No secret is needed to build, and none
-# may be passed as a build argument, because arguments stay readable in the image.
+# `docker compose build` makes the first two, and with `--profile server` the third. No secret is
+# needed to build, and none may be passed as a build argument, because arguments stay readable in the
+# image. Tags and publishing are in docs/DOCKER.md.
 
 # For a release, pin both by digest: --build-arg NODE_IMAGE=node:22-bookworm-slim@sha256:...
 ARG NODE_IMAGE=node:22-bookworm-slim
@@ -16,7 +18,8 @@ RUN corepack enable
 WORKDIR /app
 # the download is cached for as long as the lockfile stays the same
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
-RUN pnpm fetch
+# this also links every package of the repository; each image links only its own, from the same store
+RUN pnpm fetch && rm -rf node_modules
 COPY . .
 
 FROM source AS runtime-files
@@ -54,6 +57,23 @@ EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=5 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0", "--port", "3000"]
+
+# The Liestro server. It has the runtime's files, so the two images share almost all of their layers.
+# It is root in its container so that each worker gets a user of its own; no worker is ever root.
+FROM runtime AS server
+USER root
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends bubblewrap ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/* \
+  && install -d -m 700 /etc/liestro \
+  && install -d -m 711 /var/lib/liestro
+# in a container a port is reached from outside only when it listens on every address
+ENV LIESTRO_HTTP_HOST=0.0.0.0
+EXPOSE 8790 8791
+HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=5 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:8790/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+ENTRYPOINT ["node", "--import", "tsx", "../../packages/persistence/src/container-main.ts"]
+CMD []
 
 # What `DockerSandboxHost` starts for one task. It is given its limits, its user and no network by
 # the host; the image only has to bring `sleep`, `chown` and the tools. Push it and name it by its

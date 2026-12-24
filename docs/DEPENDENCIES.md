@@ -23,8 +23,9 @@
 
 ## 실행 프로파일
 
-프로파일은 함께 설치하고 켜는 구성의 단위입니다. 아래 구성은 설계이고, `docker-compose.yml` 에는
-`app`(런타임과 웹 이미지), `kafka`, `kafka-sasl` 만 프로파일로 있습니다.
+프로파일은 함께 설치하고 켜는 구성의 단위입니다. 아래 표는 설계입니다. `docker-compose.yml` 은 기본으로 Postgres,
+런타임, 웹, DB 백업을 띄우고, `server`(Liestro 서버), `tls`(서버와 Caddy), `kafka`, `kafka-sasl` 을 프로파일로
+둡니다. 사용법은 [`DOCKER.md`](DOCKER.md)에 있습니다.
 
 Docker 없이 `code` 작업을 격리해 실행하려면 리눅스에 bubblewrap, bash, cgroup v2가 있어야 합니다. 서버를
 root가 아닌 사용자로 띄우면 사용자용 systemd도 필요합니다.

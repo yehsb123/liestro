@@ -11,6 +11,24 @@ Liestro는 사용자마다 격리된 개인 가상 서버를 주고, 에이전�
 
 [English README](README.md), [퀵스타트 5분 체험](QUICKSTART.md), [설계 문서](docs/DESIGN_V2_VIRTUAL_SERVER.md), [진행 상황](docs/STATUS.md)
 
+## 한 줄로 실행하기
+
+Docker와 Compose v2가 있는 리눅스라면 집에 둔 장비, 사내 서버, 클라우드 어디서나 같은 명령을 씁니다.
+
+```bash
+git clone https://github.com/yehsb123/particle-AI.git && cd particle-AI && docker compose up -d
+```
+
+그다음 http://localhost:3000 을 엽니다. Particle AI와 데이터베이스, 매일 도는 백업이 함께 뜹니다. API 키와 설정은 필요 없습니다. **이미지 빌드와 실행은 아직 시험하지 않았습니다.** 처음 실행할 때 확인할 항목은 [Docker 문서](docs/DOCKER.md)에 있습니다.
+
+온프레미스와 클라우드의 구성은 같고 접속하는 방법만 다릅니다. 모든 포트는 그 장비의 루프백에만 열리므로, 원격 서버라면 먼저 터널을 엽니다.
+
+```bash
+ssh -L 3000:localhost:3000 -L 8787:localhost:8787 <서버>
+```
+
+`docker compose --profile server up -d` 를 쓰면 Liestro 서버도 뜹니다. 키는 처음 시작할 때 자동으로 만듭니다. 작업을 스스로 격리해야 해서 이 컨테이너만 특권으로 돕니다. `tls` 프로파일은 그 앞에 도메인 두 개를 쓰는 Caddy를 둡니다. 규격은 [아래](#서버-규격)에, 백업과 이미지 태그, 레지스트리에 올리는 방법은 Docker 문서에 있습니다.
+
 ## 이름의 뜻
 
 Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 개인 서버에 붙인 이름입니다. 지금은 모델 제공자를 바꿔 쓰는 기능까지 있고, 에이전트를 서버에서 관리하는 기능은 만들 예정입니다.
@@ -80,15 +98,15 @@ flowchart TD
 | 권장 | 4 vCPU | 8GB | SSD 80GB | 브라우저와 코딩 에이전트를 함께 사용 |
 | 고성능 | 8 vCPU | 16GB | SSD 160GB | 가상 데스크톱과 여러 작업을 함께 사용 |
 
-운영체제는 리눅스를 기준으로 합니다. 모델을 외부 API로 부를 때의 규격이며, 서버에서 모델을 직접 돌리는 데 필요한 GPU와 메모리는 넣지 않았습니다.
+운영체제는 리눅스를 기준으로 합니다. 모델을 외부 API로 부를 때의 규격이며, 서버에서 모델을 직접 돌리는 데 필요한 GPU와 메모리는 넣지 않았습니다. 온프레미스와 클라우드에 같은 규격을 씁니다. 이미지를 빌드할 때는 실행할 때보다 메모리와 디스크를 더 쓰므로, 작은 장비에서는 레지스트리에서 받아 씁니다.
 
 ## 의존성
 
 | 구분 | 항목 |
 |---|---|
-| 지금 실행할 때 필요 | Node.js 20.12 이상, pnpm 10 |
+| 지금 실행할 때 필요 | Docker와 Compose v2, 또는 Node.js 20.12 이상과 pnpm 10 |
 | 주요 라이브러리 | TypeScript 5, Next.js 15, React 19, Fastify 5, Zod 3 |
-| 선택 | Docker, PostgreSQL 16, Kafka 3.9, 모델 제공자의 API 키 |
+| 선택 | PostgreSQL 16, Kafka 3.9, 모델 제공자의 API 키 |
 | 가상 서버에 쓸 예정 | Docker Compose, PostgreSQL, Chromium, Playwright, Xvfb, Openbox |
 
 잠긴 버전, 실행 프로파일, SBOM을 만드는 방법은 [의존성 문서](docs/DEPENDENCIES.md)에 있습니다. 실행 방법은 아래 [빠른 시작](#빠른-시작)에 있습니다. 패키지 이름은 아직 `@particle/*` 입니다.
@@ -188,7 +206,7 @@ pnpm stop          # 이 레포가 띄운 3000, 8787, 에이전트, compose DB �
 
 API 키가 필요 없습니다. 기본은 결정론적 mock 프로바이더입니다.
 
-실제 프로바이더를 켜려면 `.env.example`을 `.env`로 복사하고 키를 넣으세요(`ANTHROPIC_API_KEY` 등). 서버는 자동으로 실제 두뇌를 사용하며 `GET /api/brain`에서 활성 프로바이더를 확인할 수 있습니다.
+실제 프로바이더를 켜려면 `.env.example`을 `.env`로 복사하고 키 줄(`ANTHROPIC_API_KEY` 등)의 `#` 을 지운 뒤 값을 넣으세요. 서버는 자동으로 실제 두뇌를 사용하며 `GET /api/brain`에서 활성 프로바이더를 확인할 수 있습니다.
 
 ## 화면에서 확인하기
 
@@ -461,12 +479,12 @@ DM_KAFKA_GROUP_ID.
 
 `DATABASE_URL`이 설정되면 이벤트와 스냅샷이 Postgres(Drizzle + postgres-js)에 저장됩니다. 비어 있으면 인메모리 저장소와 결정론적 리플레이로 동작합니다.
 
-compose 파일은 기본으로 Postgres만 띄웁니다. 런타임과 웹은 터미널에서 그대로 실행합니다. `docker compose --profile app up --build` 를 쓰면 이 둘도 이미지로 만들어 `127.0.0.1:8787` 과 `127.0.0.1:3000` 에 띄웁니다. 이미지 빌드는 아직 실행해 보지 않았습니다.
+코드를 고칠 때는 서비스 이름을 적어 Postgres만 띄우고, 런타임과 웹은 터미널에서 실행합니다. 이름 없이 `docker compose up -d` 를 쓰면 [전체](#한-줄로-실행하기)가 뜨고 3000번과 8787번 포트도 씁니다.
 
 ```bash
 docker compose up -d postgres    # 시작 (postgres:16-alpine, CI와 같은 이미지와 설정입니다)
 docker compose down              # 중지, 이름 있는 볼륨 dm_pgdata에 데이터가 남습니다
-docker compose down -v           # 중지하고 데이터까지 지웁니다
+docker compose down -v           # 중지하고 데이터, 백업, Liestro 서버의 키까지 지웁니다
 ```
 
 런타임은 `DATABASE_URL`을 채워서 평소대로 띄웁니다.
@@ -485,7 +503,7 @@ DATABASE_URL=postgres://dm:dm@127.0.0.1:5432/digital_matter pnpm runtime
 
 비밀번호는 `DM_PG_PASSWORD` 로 바꿉니다. 기본값은 `dm` 이라서 위의 `DATABASE_URL` 은 그대로 동작합니다.
 
-Postgres 는 볼륨을 처음 만들 때만 이 값을 읽습니다. 이미 만들어진 데이터베이스의 비밀번호를 바꾸려면 `docker compose down -v`(데이터를 지웁니다)나 `ALTER ROLE` 이 필요합니다. 그렇지 않으면 데이터베이스는 예전 비밀번호를 계속 요구하고, 런타임 접속은 이유가 보이지 않는 채로 거절됩니다.
+Postgres 는 볼륨을 처음 만들 때만 이 값을 읽습니다. 이미 만들어진 데이터베이스의 비밀번호를 바꾸려면 `docker compose down -v`(데이터, 백업, Liestro 서버의 키를 지웁니다)나 `ALTER ROLE` 이 필요합니다. 그렇지 않으면 데이터베이스는 예전 비밀번호를 계속 요구하고, 런타임 접속은 이유가 보이지 않는 채로 거절됩니다.
 
 ## 라이선스
 

@@ -1,16 +1,27 @@
+# `docker compose up -d` starts the database, the runtime, the web body and a daily copy of the
+# database. It needs no .env and no key. Everything else is a profile:
+#   server      the Liestro server, in a privileged container
+#   tls         the same, with Caddy in front for two domains
+#   kafka, kafka-sasl
+# `docker compose up -d postgres` still starts the database alone, for working on the code.
+# Using it, restoring, tags and publishing are in docs/DOCKER.md.
+#
+# No service is given the Docker socket: whoever has it may do anything on the host.
+
+# Docker keeps logs without a limit unless it is told one.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
-  # The runtime and the web body as images. Off unless you ask for them by name, so that
-  # `docker compose up -d postgres` stays what it was: `docker compose --profile app up --build`.
-  # To publish them, set LIESTRO_IMAGE_PREFIX and LIESTRO_VERSION, then
-  # `docker compose --profile app build` and `docker compose --profile app push`.
-  #
-  # Neither is given the Docker socket: whoever has it may do anything on the host.
   runtime:
     build:
       context: .
       target: runtime
     image: ${LIESTRO_IMAGE_PREFIX:-liestro}-runtime:${LIESTRO_VERSION:-dev}
-    profiles: ["app"]
+    logging: *logging
     environment:
       # A password with characters that mean something in an address has to be percent-encoded.
       DATABASE_URL: postgres://dm:${DM_PG_PASSWORD:-dm}@postgres:5432/digital_matter
@@ -20,6 +31,11 @@ services:
       # Without a key the deterministic provider answers.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # A model on this machine is http://host.docker.internal:<port>/v1 from in here.
+      DM_LOCAL_MODEL_BASE_URL: ${DM_LOCAL_MODEL_BASE_URL:-}
+      DM_LOCAL_MODEL_NAME: ${DM_LOCAL_MODEL_NAME:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # Loopback only, like the database below. The page in the browser is built to look for 8787.
     ports:
       - "127.0.0.1:8787:8787"
@@ -44,7 +60,7 @@ services:
       args:
         NEXT_PUBLIC_RUNTIME_URL: ${NEXT_PUBLIC_RUNTIME_URL:-http://localhost:8787}
     image: ${LIESTRO_IMAGE_PREFIX:-liestro}-web:${LIESTRO_VERSION:-dev}
-    profiles: ["app"]
+    logging: *logging
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
@@ -63,9 +79,134 @@ services:
     # not on the network the database is on: the browser talks to the runtime, never this server
     networks: [default]
 
+  # The Liestro server: `docker compose --profile server up -d`, or COMPOSE_PROFILES=server in .env.
+  #
+  # It is privileged, which none of the others is. Every task runs in a bubblewrap worker, and to
+  # start those it has to make namespaces, mount /proc and write cgroups, all of which Docker keeps
+  # from an ordinary container. That makes it as powerful on this machine as deploy/liestro.service,
+  # which runs as root. A worker itself is never root and is checked before it is given a task.
+  #
+  # Its keys are made on the first start and kept in liestro_keys. `docker compose down -v` deletes
+  # them for good, so keep a copy, see docs/DOCKER.md. Never run two of these on the same volumes.
+  server:
+    build:
+      context: .
+      target: server
+    image: ${LIESTRO_IMAGE_PREFIX:-liestro}-server:${LIESTRO_VERSION:-dev}
+    profiles: ["server", "tls"]
+    logging: *logging
+    environment:
+      DATABASE_URL: postgres://dm:${DM_PG_PASSWORD:-dm}@postgres:5432/digital_matter
+      # Prints an address, good for ten minutes, that makes a device this person's.
+      LIESTRO_PAIR_OWNER: ${LIESTRO_PAIR_OWNER:-}
+      LIESTRO_PUBLIC_HOST: ${LIESTRO_PUBLIC_HOST:-}
+      LIESTRO_SPACE_HOST: ${LIESTRO_SPACE_HOST:-}
+      LIESTRO_PUBLIC_URL: ${LIESTRO_PUBLIC_URL:-}
+      LIESTRO_SPACE_URL: ${LIESTRO_SPACE_URL:-}
+      LIESTRO_ASSET_URL: ${LIESTRO_ASSET_URL:-}
+      LIESTRO_MODEL_PROVIDER: ${LIESTRO_MODEL_PROVIDER:-}
+      LIESTRO_MODEL: ${LIESTRO_MODEL:-}
+      LIESTRO_MODEL_BASE_URL: ${LIESTRO_MODEL_BASE_URL:-}
+      LIESTRO_MODEL_KEY_REF: ${LIESTRO_MODEL_KEY_REF:-}
+      LIESTRO_PUSH_CONTACT: ${LIESTRO_PUSH_CONTACT:-}
+      LIESTRO_TURN_URL: ${LIESTRO_TURN_URL:-}
+      LIESTRO_TURN_SECRET: ${LIESTRO_TURN_SECRET:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Loopback only. From outside it is reached through Caddy below or a private network.
+    ports:
+      - "127.0.0.1:8790:8790"
+      - "127.0.0.1:8791:8791"
+    volumes:
+      - liestro_keys:/etc/liestro
+      - liestro_state:/var/lib/liestro
+      - ${LIESTRO_BACKUP_DIR:-liestro_backups}:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    init: true
+    privileged: true
+    cgroup: private
+    # it lets running tasks end, which takes up to eight seconds
+    stop_grace_period: 20s
+    restart: unless-stopped
+    networks: [default, data]
+
+  # TLS for two domains, with certificates it gets by itself. Ports 80 and 443 are the only ones here
+  # that other machines can reach.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    logging: *logging
+    environment:
+      LIESTRO_UPSTREAM: server
+      LIESTRO_PUBLIC_HOST: ${LIESTRO_PUBLIC_HOST:-liestro.localhost}
+      LIESTRO_SPACE_HOST: ${LIESTRO_SPACE_HOST:-spaces.localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    read_only: true
+    cap_drop: ["ALL"]
+    # the second one to read the Caddyfile of a checkout that is closed to everybody but its owner
+    cap_add: ["NET_BIND_SERVICE", "DAC_OVERRIDE"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 128
+    restart: unless-stopped
+    networks: [default]
+
+  # A copy of the database every day, the last seven of them. It sleeps in between.
+  backup:
+    image: postgres:16-alpine
+    logging: *logging
+    entrypoint: ["sh", "/usr/local/bin/db-backup.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: dm
+      PGPASSWORD: ${DM_PG_PASSWORD:-dm}
+      PGDATABASE: digital_matter
+    volumes:
+      - ./deploy/db-backup.sh:/usr/local/bin/db-backup.sh:ro
+      - ${LIESTRO_BACKUP_DIR:-liestro_backups}:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # healthy means that there is a copy from the last 26 hours
+    healthcheck:
+      test: ["CMD-SHELL", "find /backups -name 'db-*.dump' -mmin -1560 | grep -q ."]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: ["ALL"]
+    # to write to a folder of the host's that belongs to somebody else
+    cap_add: ["DAC_OVERRIDE"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 32
+    restart: unless-stopped
+    networks: [data]
+
   postgres:
     image: postgres:16-alpine
     container_name: dm-postgres
+    logging: *logging
+    restart: unless-stopped
     environment:
       POSTGRES_USER: dm
       # The password a development database is given is still a password on a listening port, and
@@ -88,7 +229,9 @@ services:
       - dm_pgdata:/var/lib/postgresql/data
     networks: [data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dm -d digital_matter"]
+      # over TCP: while the volume is being initialised a temporary server answers on the socket only,
+      # and whoever waits for this would be let through too early
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U dm -d digital_matter"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -190,3 +333,9 @@ networks:
 
 volumes:
   dm_pgdata:
+  # LIESTRO_BACKUP_DIR puts the copies into a folder instead, on another disk if there is one.
+  liestro_backups:
+  liestro_keys:
+  liestro_state:
+  caddy_data:
+  caddy_config:

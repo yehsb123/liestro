@@ -2,6 +2,28 @@
 
 Updated at the end of each phase.
 
+## One-command Docker install (2026-12-25): see ADR 0015
+
+**Not verified, so not done.** The machine this was written on has no Docker and no pnpm, and running the
+tests or the typecheck was not allowed. No image has been built, and the compose file has not been parsed.
+
+```bash
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/persistence test      # container.test.ts is new
+pnpm --filter @particle/event-bus test        # reads .env.example, which was rewritten
+```
+
+After those, the list at the end of `docs/DOCKER.md`.
+
+- Written: a default compose project with health checks, restarts, log limits and a daily database copy;
+  profiles `server` and `tls`; a `server` image; `container.ts` and `container-main.ts` in
+  `@particle/persistence`; `deploy/db-backup.sh`; `docs/DOCKER.md`.
+- Changed: `docker compose up` without a service name starts the runtime and the web body too. Every line
+  of `.env.example` is now a comment, so a copy of it changes nothing, `DATABASE_URL` included.
+- No earlier test and no code of the server or the runtime was changed.
+- Not there: a CI job that builds and publishes the images, and an automatic backup of the Liestro
+  server's own data.
+
 ## Connector workers, backup and restore, installing (2026-12-25): see ADR 0014
 
 **Not verified, so not done.** The session that wrote this was not allowed to run pnpm or node. The 329

@@ -6,6 +6,9 @@
 # The server then needs LIESTRO_PUBLIC_URL=https://liestro.example and
 # LIESTRO_SPACE_URL=https://spaces.example, and LIESTRO_HTTP_HOST left empty.
 #
+# `docker compose --profile tls up -d` runs this same file, and sets LIESTRO_UPSTREAM to the server's
+# container. Without it the server is on this machine.
+#
 # Left out on purpose:
 # - `encode`: compressing would hold back the answers that are streamed.
 # - `flush_interval -1`: Caddy streams text/event-stream as it is. With -1 it would also keep a request
@@ -15,11 +18,11 @@
 
 {$LIESTRO_PUBLIC_HOST} {
 	header Strict-Transport-Security "max-age=31536000"
-	reverse_proxy 127.0.0.1:8790
+	reverse_proxy {$LIESTRO_UPSTREAM:127.0.0.1}:8790
 }
 
 # Another origin, because a model writes what is shown here. Never a path of the host above.
 {$LIESTRO_SPACE_HOST} {
 	header Strict-Transport-Security "max-age=31536000"
-	reverse_proxy 127.0.0.1:8791
+	reverse_proxy {$LIESTRO_UPSTREAM:127.0.0.1}:8791
 }

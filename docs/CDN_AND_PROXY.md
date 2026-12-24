@@ -27,7 +27,8 @@ CDN은 선택 사항입니다. 이 문서의 구성은 아직 실제 도메인�
 ## TLS 프록시: Caddy
 
 설정 파일은 [`deploy/Caddyfile`](../deploy/Caddyfile) 입니다. 도메인 두 개가 서버를 가리켜야 하고 80번과
-443번 포트가 열려 있어야 합니다. 인증서는 Caddy가 받아 옵니다.
+443번 포트가 열려 있어야 합니다. 인증서는 Caddy가 받아 옵니다. Docker로 띄울 때는 아래 명령 대신
+[`DOCKER.md`](DOCKER.md#도메인으로-열기)의 `tls` 프로파일을 씁니다.
 
 ```bash
 LIESTRO_PUBLIC_HOST=liestro.example LIESTRO_SPACE_HOST=spaces.example \
