@@ -1,4 +1,5 @@
 import { BROWSER_ACTIONS, runInBrowser, type BrowserHost } from "./browser-plugin";
+import { runConnector, type ConnectorDeps, type ConnectorHost } from "./connectors";
 import { recordRefusal, type DispatchResult } from "./dispatch";
 import { runInSandbox, type SandboxTool } from "./docker-sandbox";
 import type { GrantLedger } from "./grant-ledger";
@@ -28,6 +29,8 @@ export type ServerDeps = {
   tools: readonly SandboxTool[];
   /** without it every browser task is refused */
   browsers?: BrowserHost;
+  /** without it, or without `secrets`, every call to a service outside is refused */
+  connectors?: { host: ConnectorHost; saveOutput: ConnectorDeps["saveOutput"] };
   secrets?: SecretBroker;
   /** The server's own identity. Asked for each time, because identities run out. */
   system: () => Promise<Actor>;
@@ -58,8 +61,8 @@ type Hold = <T extends Worker>(opening: Promise<T>) => Promise<T>;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * Start a server, without a way in from outside yet. It rejects, and nothing is run, when there is
- * no sandbox or when what an earlier server left behind could not be cleared away.
+ * Start a server. It rejects, and nothing is run, when there is no sandbox or when what an earlier
+ * server left behind could not be cleared away. The way in from outside is `createApiHandler`.
  */
 export async function startServer(deps: ServerDeps): Promise<RunningServer> {
   const { sessions, ledger, tools, browsers, secrets, clock, say } = deps;
@@ -104,6 +107,12 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
       if (browsers && action && BROWSER_ACTIONS.some((kind) => kind === action.kind)) {
         const held: BrowserHost = { open: (id) => hold(browsers.open(id)) };
         return await runInBrowser(sessions, held, sessionId, taskId, { ...run, authority: host.deps.authority }, secrets);
+      }
+      if (deps.connectors && secrets && action?.kind === "connector.call") {
+        const { host: from, saveOutput } = deps.connectors;
+        const connectors: ConnectorHost = { open: (id) => hold(from.open(id)) };
+        const outside: ConnectorDeps = { connectors, secrets, saveOutput };
+        return await runConnector(sessions, outside, sessionId, taskId, { ...run, authority: host.deps.authority });
       }
       const tool = action && tools.find((t) => t.handles.includes(action.kind));
       if (!tool) {

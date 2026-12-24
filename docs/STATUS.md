@@ -2,6 +2,31 @@
 
 Updated at the end of each phase.
 
+## HTTP entry, models, agents, schedules, Spaces and outside contracts (2026-12-25): see ADR 0012
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm. No test,
+typecheck, worker, browser or server process has been run on it, and no model has been asked.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+```
+
+- Written in `@particle/server-core`: the HTTP API and the phone's page, pairing, streaming adapters
+  for Anthropic, OpenAI and local models, a task pump, agents, schedules, notices, tools for files,
+  code checks and Spaces, the Space server, connectors for GitHub and Gmail, an egress proxy, the
+  Chromium plugin and desktop sharing. Memories can be about a person or a group.
+- Written in `@particle/persistence`: `server-main.ts` puts these together and listens on two ports.
+  It has no test.
+- Eight new test files. In two earlier ones a case was added: `actions.test.ts` got the example its
+  type asks for, and `memory-tool.test.ts` a test for memories about somebody.
+- A contract only, with nothing behind it: the launcher that starts Chromium, the worker that sends a
+  connector's request, and the WebRTC peer with its desktop. `desktop.*` actions have no executor.
+- Not there: running code or scripts in a Space, web push, WebAuthn, Gmail's OAuth sign-in, deletion
+  through the ledger, and moving finished tasks out of the session state. The one-second target for
+  the first token has not been measured.
+
 ## Server process, memory tool, chat streams and the browser path (2026-12-24): see ADR 0011
 
 **Not verified, so not done.** The session that wrote this was not allowed to run pnpm or node. No

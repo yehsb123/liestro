@@ -4,14 +4,14 @@ import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { IsoTimestamp } from "@particle/contracts";
-import { MAX_ACTION_TEXT } from "./actions";
+import { MAX_ACTION_TEXT, MemorySubject } from "./actions";
 
 /** Every search reads all of them, so there is an end to how many one person can have. */
 export const MAX_MEMORIES = 5_000;
 export const MAX_MEMORY_RESULTS = 20;
 
 /** The longest text with every character escaped, and room for the other fields. */
-const MAX_FILE_BYTES = MAX_ACTION_TEXT * 6 + 1_000;
+const MAX_FILE_BYTES = MAX_ACTION_TEXT * 6 + 2_000;
 const FILE_NAME = /^([0-9a-f-]{36})\.json$/;
 
 const MemoryId = z.string().uuid();
@@ -23,6 +23,7 @@ export const MemoryEntry = z
     id: MemoryId,
     savedAt: IsoTimestamp,
     text: z.string().max(MAX_ACTION_TEXT).refine((t) => t.trim() !== "", { message: "must not be blank" }),
+    about: MemorySubject.optional(),
   })
   .strict();
 export type MemoryEntry = z.infer<typeof MemoryEntry>;
@@ -43,8 +44,8 @@ export class MemoryFiles {
   }
 
   /** The entry is on the disk in full when this returns. A crash before that leaves none of it. */
-  async save(text: string, savedAt: string): Promise<MemoryEntry> {
-    const entry = MemoryEntry.parse({ version: 1, id: randomUUID(), savedAt, text });
+  async save(text: string, savedAt: string, about?: MemorySubject): Promise<MemoryEntry> {
+    const entry = MemoryEntry.parse({ version: 1, id: randomUUID(), savedAt, text, ...(about ? { about } : {}) });
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     if ((await this.ids()).length >= MAX_MEMORIES) throw new Error("the memory is full");
 
@@ -70,8 +71,9 @@ export class MemoryFiles {
   /**
    * The entries that hold any word of the query, most words first and then newest first. Words
    * match inside longer ones, because Korean attaches particles to them. No words: the newest.
+   * With `about`, only what was saved about that one person or group.
    */
-  async search(query: string, limit = MAX_MEMORY_RESULTS): Promise<MemorySearch> {
+  async search(query: string, limit = MAX_MEMORY_RESULTS, about?: MemorySubject): Promise<MemorySearch> {
     const words = [...new Set(comparable(query).split(/\s+/).filter(Boolean))];
     const found: { entry: MemoryEntry; hits: number }[] = [];
     let unreadable = 0;
@@ -81,6 +83,7 @@ export class MemoryFiles {
         unreadable += 1;
         continue;
       }
+      if (about && !isAbout(entry, about)) continue;
       const text = comparable(entry.text);
       const hits = words.filter((word) => text.includes(word)).length;
       if (hits > 0 || words.length === 0) found.push({ entry, hits });
@@ -137,6 +140,10 @@ export class MemoryFiles {
 function ignoreMissing(err: NodeJS.ErrnoException): undefined {
   if (err.code !== "ENOENT") throw err;
   return undefined;
+}
+
+function isAbout(entry: MemoryEntry, { kind, name }: MemorySubject): boolean {
+  return entry.about?.kind === kind && comparable(entry.about.name) === comparable(name);
 }
 
 /** macOS spells Korean in separate letters, so both sides are put together before comparing. */

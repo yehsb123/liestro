@@ -44,8 +44,8 @@ export type ChatDeps = {
   now?: () => number;
 };
 
-/** Whether this person may talk in this session now. Plain code, and no model is asked. */
-async function chatFault(store: SessionStore, sessionId: string, context: CommandContext): Promise<RefusalCode | undefined> {
+/** Whether this is the owner of a session that is ready. Plain code, and no model is asked. */
+export async function ownerFault(store: SessionStore, sessionId: string, context: CommandContext): Promise<RefusalCode | undefined> {
   const fault = await callerFault(context, sessionId);
   if (fault) return fault;
   const loaded = await store.load(sessionId);
@@ -78,7 +78,7 @@ export async function* streamChat(
   const parsed = ChatMessages.safeParse(messages);
   let refusal: RefusalCode | undefined;
   try {
-    refusal = (await chatFault(store, sessionId, context)) ?? (parsed.success ? undefined : "invalid_command");
+    refusal = (await ownerFault(store, sessionId, context)) ?? (parsed.success ? undefined : "invalid_command");
     if (refusal) await recordRefusal(store, sessionId, refusal, { command: "chat" }, context);
   } catch {
     refusal ??= "check_failed";

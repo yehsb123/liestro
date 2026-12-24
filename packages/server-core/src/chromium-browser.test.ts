@@ -1,0 +1,130 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  ChromiumHost,
+  ChromiumPlugin,
+  SecretValue,
+  type DriverElement,
+  type DriverPage,
+  type PageReading,
+  type ServerAction,
+  type WorkerSpec,
+} from "./index";
+import { createWorld } from "./integration/world";
+
+/** A page as far as the plugin looks at one. No Chromium has run behind this contract yet. */
+class FakePage implements DriverPage {
+  at = "about:blank";
+  readonly done: string[] = [];
+  submit = "보내기";
+  url = () => this.at;
+  title = async () => "제목";
+  goto = async (url: string) => void (this.at = url);
+  $$ = async (selector: string): Promise<DriverElement[]> => {
+    if (selector === "body") return [this.element("body", "본문", {})];
+    if (selector.startsWith("a[")) return [this.element("link", "다음", { href: "/next" })];
+    if (selector.startsWith("button")) return [this.element("button", this.submit, { type: "submit" })];
+    return [this.element("field", "", { name: "password", type: "password", value: "hunter2" })];
+  };
+  private element(name: string, text: string, attributes: Record<string, string>): DriverElement {
+    return {
+      getAttribute: async (attribute) => attributes[attribute] ?? null,
+      innerText: async () => text,
+      isVisible: async () => true,
+      click: async () => void this.done.push(`click ${name}`),
+      fill: async (typed) => void this.done.push(`fill ${name} ${typed}`),
+    };
+  }
+}
+
+function setup() {
+  const places = new Map<string, string>();
+  const outputs: string[] = [];
+  const browser = () => {
+    const page = new FakePage();
+    const plugin = new ChromiumPlugin("s", page, places, async (text) => `out-${outputs.push(text)}`);
+    return { page, plugin, perform: (action: ServerAction) => plugin.perform({ sessionId: "s", taskId: "t", action }) };
+  };
+  const reading = async (perform: (action: ServerAction) => Promise<unknown>) => {
+    expect(await perform({ kind: "browser.read" })).toMatchObject({ status: "done" });
+    return JSON.parse(outputs.at(-1) ?? "") as PageReading;
+  };
+  return { browser, reading, outputs };
+}
+
+const OPEN: ServerAction = { kind: "browser.open", url: "https://example.com/login" };
+
+describe("the Chromium plugin", () => {
+  it("finds the page and its elements again in the next browser", async () => {
+    const { browser, reading, outputs } = setup();
+    const first = browser();
+    expect(await first.perform({ kind: "browser.read" })).toEqual({ status: "failed", reason: "unsupported" });
+    await first.perform(OPEN);
+    const read = await reading(first.perform);
+    expect(read.elements.map((e) => [e.kind, e.label])).toEqual([["link", "다음"], ["button", "보내기"], ["field", "password"]]);
+    // what a field holds is not read
+    expect(outputs.join()).not.toContain("hunter2");
+
+    const next = browser();
+    const button = read.elements[1]!.id;
+    expect(await next.perform({ kind: "browser.click", element: button })).toEqual({ status: "done" });
+    expect(next.page.at).toBe("https://example.com/login");
+    expect(next.page.done).toEqual(["click button"]);
+  });
+
+  it("touches nothing when the element is not the one that was approved", async () => {
+    const { browser, reading } = setup();
+    const { page, perform } = browser();
+    await perform(OPEN);
+    const { elements } = await reading(perform);
+    page.submit = "모두 삭제";
+    expect(await perform({ kind: "browser.click", element: elements[1]!.id })).toEqual({ status: "element_changed" });
+    expect(await perform({ kind: "browser.fill", element: elements[0]!.id, text: "x" })).toEqual({ status: "element_changed" });
+    expect(page.done).toEqual([]);
+  });
+
+  it("types a secret only on the origin it was lent for", async () => {
+    const { browser, reading } = setup();
+    const { page, plugin, perform } = browser();
+    await perform(OPEN);
+    const element = (await reading(perform)).elements[2]!.id;
+    const request = { sessionId: "s", taskId: "t", action: { kind: "browser.fill_credential" as const, element, credentialRef: "site" } };
+    expect(await plugin.fillSecret(request, "https://evil.example", new SecretValue("pw"))).toEqual({ status: "failed", reason: "blocked" });
+    expect(page.done).toEqual([]);
+    expect(await plugin.fillSecret(request, "https://example.com", new SecretValue("pw"))).toEqual({ status: "done" });
+    expect(page.done).toEqual(["fill field pw"]);
+  });
+});
+
+describe("the Chromium host", () => {
+  function host(observe: (spec: WorkerSpec) => unknown, checkProxy = async () => undefined as void) {
+    const world = createWorld({ stateDir: "/nonexistent", installationId: "test" });
+    const close = vi.fn(async () => undefined);
+    const launch = vi.fn(async ({ spec }: { spec: WorkerSpec }) => ({ page: new FakePage(), observed: observe(spec), close }));
+    const chromium = new ChromiumHost({
+      launcher: { launch },
+      image: `ghcr.io/example/browser@sha256:${"a".repeat(64)}`,
+      checkProxy,
+      isolationKey: world.isolationKey,
+      authority: world.authority,
+      identityFor: world.identityFor,
+      clock: world.clock,
+      saveOutput: async () => undefined,
+    });
+    return { chromium, launch, close };
+  }
+
+  it("starts no browser without the proxy", async () => {
+    const { chromium, launch } = host((spec) => spec, () => Promise.reject(new Error("no proxy")));
+    await expect(chromium.open("s")).rejects.toThrow("no proxy");
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("ends a browser that is not isolated as it should be", async () => {
+    const { chromium, close } = host((spec) => ({ ...spec, network: "host" }));
+    await expect(chromium.open("s")).rejects.toThrow("not isolated");
+    expect(close).toHaveBeenCalled();
+    const sound = host((spec) => spec);
+    expect((await sound.chromium.open("s")).plugin.manifest.name).toBe("chromium");
+    expect(sound.close).not.toHaveBeenCalled();
+  });
+});

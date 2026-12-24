@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { MAX_ACTION_TEXT } from "./actions";
+import { MAX_IDENTIFIER } from "@particle/contracts";
+import { MAX_ACTION_TEXT, type MemorySubject } from "./actions";
 import type { SandboxTool } from "./docker-sandbox";
 import { MAX_MEMORIES, MAX_MEMORY_RESULTS, MemoryEntry } from "./memory-files";
 
@@ -25,14 +26,16 @@ export type MemorySearchOutput = z.infer<typeof MemorySearchOutput>;
 /**
  * `MemoryFiles` for the inside of a worker, which has node and none of this repository. The files
  * are the same, so either can read what the other wrote; `memory-tool.test.ts` holds them to it.
- * The text and the query arrive on its input and are never part of the program.
+ * The text and the query arrive on its input, and whom they are about as an argument. None of it is
+ * ever part of the program.
  */
 const PROGRAM = String.raw`
 (async () => {
   const { mkdir, open, readdir, rename, rm } = require("node:fs/promises");
   const { constants } = require("node:fs");
   const { randomUUID } = require("node:crypto");
-  const [, mode, dir] = process.argv;
+  const [, mode, dir, subject] = process.argv;
+  const about = subject === undefined ? undefined : JSON.parse(subject);
 
   let input = "";
   process.stdin.setEncoding("utf8");
@@ -51,7 +54,7 @@ const PROGRAM = String.raw`
     if (!isText(input)) throw new Error("not a text to remember");
     await mkdir(dir, { recursive: true, mode: 0o700 });
     if ((await ids()).length >= ${MAX_MEMORIES}) throw new Error("the memory is full");
-    const entry = { version: 1, id: randomUUID(), savedAt: new Date().toISOString(), text: input };
+    const entry = { version: 1, id: randomUUID(), savedAt: new Date().toISOString(), text: input, about };
     const path = dir + "/" + entry.id + ".json";
     try {
       const file = await open(path + ".tmp", "wx", 0o600);
@@ -73,6 +76,10 @@ const PROGRAM = String.raw`
   }
 
   if (mode !== "search") throw new Error("neither save nor search");
+  const isSubject = (it) =>
+    it !== null && typeof it === "object" && Object.keys(it).sort().join() === "kind,name" &&
+    (it.kind === "person" || it.kind === "group") && typeof it.name === "string" &&
+    it.name.length > 0 && it.name.length <= ${MAX_IDENTIFIER} && !/[\u0000-\u001f\u007f-\u009f]/.test(it.name);
   const read = async (id) => {
     if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return undefined;
     try {
@@ -80,10 +87,11 @@ const PROGRAM = String.raw`
       const file = await open(dir + "/" + id + ".json", flags);
       try {
         const stat = await file.stat();
-        if (!stat.isFile() || stat.size > ${MAX_ACTION_TEXT * 6 + 1_000}) return undefined;
+        if (!stat.isFile() || stat.size > ${MAX_ACTION_TEXT * 6 + 2_000}) return undefined;
         const entry = JSON.parse(await file.readFile("utf8"));
         const sound =
-          Object.keys(entry).sort().join() === "id,savedAt,text,version" &&
+          Object.keys(entry).filter((key) => key !== "about").sort().join() === "id,savedAt,text,version" &&
+          (entry.about === undefined || isSubject(entry.about)) &&
           entry.version === 1 && entry.id === id && isText(entry.text) &&
           typeof entry.savedAt === "string" && !Number.isNaN(Date.parse(entry.savedAt));
         return sound ? entry : undefined;
@@ -107,6 +115,7 @@ const PROGRAM = String.raw`
       unreadable += 1;
       continue;
     }
+    if (about && (entry.about?.kind !== about.kind || comparable(entry.about.name) !== comparable(about.name))) continue;
     const text = comparable(entry.text);
     const hits = words.filter((word) => text.includes(word)).length;
     if (hits === 0 && words.length > 0) continue;
@@ -130,6 +139,8 @@ const PROGRAM = String.raw`
 });
 `;
 
+const subject = (about: MemorySubject | undefined) => (about ? [JSON.stringify(about)] : []);
+
 /**
  * Saves and searches one session's long-term memory in a worker of its own. What it prints is kept
  * by the host's `saveOutput`, so the task ends with an `outputRef` and not with the memories.
@@ -139,8 +150,10 @@ export const memoryTool: SandboxTool = {
   handles: ["memory.save", "memory.search"],
   argv: (action) => {
     // no command at all for blank text: nothing is run then
-    if (action.kind === "memory.save" && action.text.trim() !== "") return ["node", "-e", PROGRAM, "save", MEMORY_DIR];
-    if (action.kind === "memory.search") return ["node", "-e", PROGRAM, "search", MEMORY_DIR];
+    if (action.kind === "memory.save" && action.text.trim() !== "") {
+      return ["node", "-e", PROGRAM, "save", MEMORY_DIR, ...subject(action.about)];
+    }
+    if (action.kind === "memory.search") return ["node", "-e", PROGRAM, "search", MEMORY_DIR, ...subject(action.about)];
     return [];
   },
   input: (action) => {

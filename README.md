@@ -8,7 +8,7 @@
 Liestro is an open-source project that aims to give each user an isolated personal virtual server
 with an agent working inside it. You give it work, and approve the risky parts, from your phone.
 
-**The virtual server and the phone app do not exist yet.** What you can run today is Particle AI,
+**The virtual server and the phone page are not ready to use yet.** What you can run today is Particle AI,
 the project Liestro grew out of. It is experimental and not ready for production.
 
 [한국어 README](README.ko.md), [5-minute quickstart](QUICKSTART.md),
@@ -22,7 +22,7 @@ is still to be built.
 
 ## What works and what does not exist yet
 
-As of 24 December 2026.
+As of 25 December 2026.
 
 | Feature | Status |
 |---|---|
@@ -32,14 +32,14 @@ As of 24 December 2026.
 | Running without an API key | Works, with a deterministic mock provider |
 | Rules for server tasks, approvals and the audit trail | Code is in `packages/server-core`, not connected to the runtime |
 | Rules for sealing credentials, detecting audit tampering, isolation, backup and deletion | Code is in the same package, with no real browser, container or disk behind it |
-| Personal virtual server | Does not exist yet |
-| Giving work and approving it from a phone | Does not exist yet |
-| Server browser, virtual desktop, coding agent, small web apps (Spaces) | Do not exist yet |
+| Personal virtual server, giving work and approving it from a phone | Code is written and has not been run yet |
+| Server browser, virtual desktop | Do not run yet. Only the code around them is written |
+| Coding agent, small web apps (Spaces) | Code is written for checking syntax and for pages without scripts, not run yet. Nothing executes generated code |
 | Operating a browser or computer for you | Does not exist yet |
 
 ## Structure
 
-Solid boxes have code. Dashed boxes do not exist yet. Arrows show the connections in the finished
+Dashed boxes are missing, or written and not run yet. Arrows show the connections in the finished
 design.
 
 ```mermaid

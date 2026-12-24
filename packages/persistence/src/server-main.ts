@@ -1,20 +1,45 @@
 import { createSecretKey, randomUUID, type KeyObject } from "node:crypto";
+import { createServer, type RequestListener, type Server } from "node:http";
 import { isAbsolute, join } from "node:path";
+import { envNumber } from "@particle/contracts";
 import {
   BwrapSandboxHost,
+  ChatModelConfig,
+  DesktopSharing,
   DockerCli,
   DockerSandboxHost,
+  EncryptedSecretBroker,
   ExecutionAuthority,
+  FileSecretVault,
+  JsonFiles,
+  MockPlanner,
+  ModelPlanner,
   OutputFiles,
   SandboxPreference,
+  Schedule,
   authenticate,
   bwrapCandidate,
+  chatModelFor,
+  codeCheckTool,
+  createApiHandler,
+  createNoticeHub,
+  createPairings,
+  createSpaceHandler,
+  createTaskPump,
   digestOf,
   dockerCandidate,
+  fileTool,
   memoryTool,
+  revokeAccess,
+  runDueSchedules,
   signIdentity,
+  spacePath,
+  spaceTool,
   startServer,
   stopOnSignals,
+  sweepSessions,
+  withNotices,
+  type Actor,
   type IdentityClaims,
   type RunningTask,
 } from "@particle/server-core";
@@ -23,20 +48,25 @@ import { PgGrantLedger, PgSessionStore, ensureServerSchema } from "./server-stor
 
 /**
  * The server as a process: `pnpm --filter @particle/persistence server`. It puts the parts together
- * and decides nothing. There is no HTTP yet, so it cleans up, waits and stops, and no task reaches it.
- * Anything missing or malformed ends it before it touches the database.
+ * and decides nothing. Anything missing or malformed ends it before it touches the database.
+ *
+ * It listens on two ports of loopback: one for the phone and its API, and one for Spaces, which must
+ * never share an origin with it. There is no browser, desktop or connector worker to give it yet, so
+ * tasks for those are refused and stay in the queue until their approval lapses.
  */
 
+const SWEEP_MS = 30_000;
 const say = (line: string) => console.log(`[liestro] ${line}`);
 
+const given = (name: string) => process.env[name]?.trim() || undefined;
 function needed(name: string): string {
-  const value = process.env[name]?.trim();
+  const value = given(name);
   if (!value) throw new Error(`${name} is not set`);
   return value;
 }
 
 function readKeys() {
-  const names = ["USER", "AGENT", "SYSTEM", "WORKER", "GRANT", "ISOLATION"] as const;
+  const names = ["USER", "AGENT", "SYSTEM", "WORKER", "GRANT", "ISOLATION", "VAULT", "LINK"] as const;
   const texts = names.map((name) => {
     const text = needed(`LIESTRO_KEY_${name}`).toLowerCase();
     // the value is left out of the message, because it may be a key with a typing error in it
@@ -44,56 +74,131 @@ function readKeys() {
     return text;
   });
   if (new Set(texts).size !== names.length) throw new Error("every LIESTRO_KEY_ has to be a different one");
-  const [user, agent, system, worker, grant, isolation] = texts.map((text) => createSecretKey(Buffer.from(text, "hex"))) as [
-    KeyObject, KeyObject, KeyObject, KeyObject, KeyObject, KeyObject,
-  ];
-  return { identity: { user, agent, system, worker }, grant, isolation };
+  const [user, agent, system, worker, grant, isolation, vault, link] = texts.map((text) =>
+    createSecretKey(Buffer.from(text, "hex")),
+  ) as [KeyObject, KeyObject, KeyObject, KeyObject, KeyObject, KeyObject, KeyObject, KeyObject];
+  return { identity: { user, agent, system, worker }, grant, isolation, vault, link };
+}
+
+/** Which model answers. Without one named, the mock does. */
+function readModel(): ChatModelConfig {
+  const parsed = ChatModelConfig.safeParse(
+    Object.fromEntries(
+      Object.entries({
+        provider: given("LIESTRO_MODEL_PROVIDER") ?? "mock",
+        model: given("LIESTRO_MODEL"),
+        baseUrl: given("LIESTRO_MODEL_BASE_URL"),
+        keyRef: given("LIESTRO_MODEL_KEY_REF"),
+      }).filter(([, value]) => value !== undefined),
+    ),
+  );
+  if (!parsed.success) {
+    throw new Error("LIESTRO_MODEL_PROVIDER does not go together with the other LIESTRO_MODEL settings, see .env.example");
+  }
+  return parsed.data;
+}
+
+/** An address people open, without a slash at the end. */
+function readOrigin(name: string, fallback: string): string {
+  const url = new URL(given(name) ?? fallback);
+  if (!/^https?:$/.test(url.protocol) || url.pathname !== "/") throw new Error(`${name} has to be an http(s) address without a path`);
+  return url.origin;
+}
+
+function listen(handler: RequestListener, host: string, port: number): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    const server = createServer(handler);
+    server.once("error", reject);
+    server.listen(port, host, () => resolve(server));
+  });
+}
+
+/** Streams would stay open for ever, so they are cut off. */
+function shut(server: Server): Promise<void> {
+  const closed = new Promise<void>((done) => server.close(() => done()));
+  server.closeAllConnections();
+  return closed;
 }
 
 async function main(): Promise<void> {
   const keys = readKeys();
+  const model = readModel();
   const databaseUrl = needed("DATABASE_URL");
   const installationId = needed("LIESTRO_INSTALLATION_ID");
   const stateDir = needed("LIESTRO_STATE_DIR");
   if (!isAbsolute(stateDir)) throw new Error("LIESTRO_STATE_DIR has to be an absolute path");
-  const preference = SandboxPreference.parse(process.env.LIESTRO_SANDBOX?.trim() || "auto");
-  const image = process.env.LIESTRO_WORKER_IMAGE?.trim();
+  const preference = SandboxPreference.parse(given("LIESTRO_SANDBOX") ?? "auto");
+  const image = given("LIESTRO_WORKER_IMAGE");
+  const httpHost = given("LIESTRO_HTTP_HOST") ?? "127.0.0.1";
+  const httpPort = envNumber(process.env.LIESTRO_HTTP_PORT, 8790, "LIESTRO_HTTP_PORT", 1, 65_535);
+  const spacePort = envNumber(process.env.LIESTRO_SPACE_PORT, 8791, "LIESTRO_SPACE_PORT", 1, 65_535);
+  const publicUrl = readOrigin("LIESTRO_PUBLIC_URL", `http://127.0.0.1:${httpPort}`);
+  const spaceUrl = readOrigin("LIESTRO_SPACE_URL", `http://127.0.0.1:${spacePort}`);
+  if (publicUrl === spaceUrl) throw new Error("LIESTRO_SPACE_URL has to be another origin than LIESTRO_PUBLIC_URL");
+  const pairFor = given("LIESTRO_PAIR_OWNER");
 
   const { sql } = connect(databaseUrl);
+  /** what has to be ended again, the last one first */
+  const endings: (() => Promise<unknown>)[] = [() => sql.end({ timeout: 1 })];
+  const endAll = async () => {
+    const failures: unknown[] = [];
+    for (const end of endings.splice(0).reverse()) await end().catch((error: unknown) => failures.push(error));
+    if (failures.length > 0) throw failures[0];
+  };
+
   try {
     await ensureServerSchema(sql);
-    const sessions = new PgSessionStore(sql);
+    const notices = createNoticeHub();
+    const sessions = withNotices(new PgSessionStore(sql), notices);
     const ledger = new PgGrantLedger(sql);
     const clock = () => new Date().toISOString();
 
-    /** The server signs for itself and its workers, for an hour. People and agents come in later. */
-    const login = (kind: "system" | "worker", id: string, sessionId?: string) => {
+    const vouch = (credential: unknown) => {
+      const isRevoked = (_credentialId: string, subjects: readonly string[]) => ledger.isRevoked(subjects);
+      return authenticate(credential, { keys: keys.identity, isRevoked }, clock());
+    };
+    /** The server signs for itself, its workers and its agents, for an hour. People come in by pairing. */
+    const login = (kind: "system" | "worker" | "agent", id: string, sessionId?: string) => {
       const issuedAt = clock();
       const expiresAt = new Date(Date.parse(issuedAt) + 60 * 60 * 1_000).toISOString();
       const claims: IdentityClaims = { kind, id, credentialId: randomUUID(), issuedAt, expiresAt, ...(sessionId ? { sessionId } : {}) };
-      const isRevoked = (_credentialId: string, subjects: readonly string[]) => ledger.isRevoked(subjects);
-      return authenticate(signIdentity(claims, keys.identity), { keys: keys.identity, isRevoked }, clock());
+      return vouch(signIdentity(claims, keys.identity));
     };
-    const system = async () => {
-      const result = await login("system", "server");
-      if (!result.ok || result.kind !== "actor") throw new Error("the server's own identity was refused");
+    const actorFor = async (kind: "system" | "agent", id: string, sessionId?: string): Promise<Actor> => {
+      const result = await login(kind, id, sessionId);
+      if (!result.ok || result.kind !== "actor") throw new Error(`the identity of the ${kind} was refused`);
       return result.actor;
     };
+    const system = () => actorFor("system", "server");
+    const agentFor = (sessionId: string, agentId: string) => actorFor("agent", agentId, sessionId);
     const identityFor = async (workerId: string, sessionId: string) => {
       const result = await login("worker", workerId, sessionId);
       if (!result.ok || result.kind !== "worker") throw new Error("a worker's identity was refused");
       return result.worker;
     };
 
+    // a session has one owner, so a folder per session never mixes two people's results
+    const outputsOf = (sessionId: string) => new OutputFiles(join(stateDir, "outputs", digestOf("liestro.outputs.v1", { sessionId })));
+    const readOutput = (sessionId: string, outputRef: string) => outputsOf(sessionId).read(outputRef);
+
+    const authority = new ExecutionAuthority({ grantKey: keys.grant, isolationKey: keys.isolation, ledger, sessions, clock });
+    const secrets = new EncryptedSecretBroker({
+      vault: new FileSecretVault(join(stateDir, "control", "secrets")),
+      keys: { currentId: "vault-1", get: (id) => (id === "vault-1" ? keys.vault : undefined) },
+      sessions,
+      clock,
+      authority,
+    });
+    const schedules = new JsonFiles<Schedule>(join(stateDir, "control", "schedules"), Schedule);
+
     const shared = {
       installationId,
       isolationKey: keys.isolation,
-      authority: new ExecutionAuthority({ grantKey: keys.grant, isolationKey: keys.isolation, ledger, sessions, clock }),
+      authority,
       identityFor,
       clock,
-      // a session has one owner, so a folder per session never mixes two people's results
-      saveOutput: (_task: RunningTask, text: string, sessionId: string) =>
-        new OutputFiles(join(stateDir, "outputs", digestOf("liestro.outputs.v1", { sessionId }))).save(text),
+      saveOutput: async (_task: RunningTask, text: string, sessionId: string) =>
+        text === "" ? undefined : outputsOf(sessionId).save(text),
     };
     const server = await startServer({
       preference,
@@ -103,16 +208,70 @@ async function main(): Promise<void> {
       ],
       sessions,
       ledger,
-      tools: [memoryTool],
+      tools: [memoryTool, fileTool, codeCheckTool, spaceTool],
+      secrets,
       system,
       clock,
       say,
     });
-    const stop = () => server.stop().finally(() => sql.end({ timeout: 1 }));
-    stopOnSignals({ stop }, process, say);
-    say(`ready, workers run in ${server.sandbox}`);
+    endings.push(() => server.stop());
+
+    const pump = createTaskPump({ sessions, run: server.run, say });
+    endings.push(async () => pump.close());
+    const sharing = new DesktopSharing({ store: sessions, system, clock });
+    endings.push(() => sharing.closeAll());
+
+    const pairings = createPairings({ keys: keys.identity, clock });
+    const chatModel = (owner: Actor) => chatModelFor(model, secrets, owner);
+    const api = createApiHandler({
+      sessions,
+      authenticate: vouch,
+      system,
+      agentFor,
+      clock,
+      kick: pump.kick,
+      chatModel,
+      planner: (owner) => (model.provider === "mock" ? new MockPlanner() : new ModelPlanner(chatModel(owner))),
+      schedules,
+      secrets,
+      sharing,
+      pairings,
+      notices,
+      readOutput,
+      spaceUrl: (space, preview) => spaceUrl + spacePath(space, keys.link, preview ? { now: clock() } : undefined),
+      revoke: async (subject, by) => revokeAccess({ ledger, sessions, system: await system(), clock }, subject, by),
+      say,
+    });
+    const phone = await listen(api, httpHost, httpPort);
+    endings.push(() => shut(phone));
+    const spaces = await listen(
+      createSpaceHandler({ sessions, linkKey: keys.link, readOutput, clock, bodyOrigin: publicUrl }),
+      httpHost,
+      spacePort,
+    );
+    endings.push(() => shut(spaces));
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopping = false;
+    const sweep = async (): Promise<void> => {
+      const failed = () => say("the sweep did not get through, trying again");
+      await runDueSchedules({ store: sessions, schedules, agentFor, clock, submitted: pump.kick, say }).catch(failed);
+      await sweepSessions({ sessions, system, clock, pump, say }).catch(failed);
+      if (!stopping) timer = setTimeout(() => void (sweeping = sweep()), SWEEP_MS);
+    };
+    let sweeping = sweep();
+    endings.push(async () => {
+      stopping = true;
+      clearTimeout(timer);
+      await sweeping;
+    });
+
+    stopOnSignals({ stop: endAll }, process, say);
+    say(`ready on ${publicUrl}, workers run in ${server.sandbox}, answers come from ${model.provider}`);
+    // whoever sees this line can become the owner once, so it is printed only when asked for
+    if (pairFor) say(`open within ten minutes on the device to add: ${publicUrl}/#pair=${pairings.offer(pairFor)}`);
   } catch (error) {
-    await sql.end({ timeout: 1 }).catch(() => undefined);
+    await endAll().catch(() => undefined);
     throw error;
   }
 }

@@ -22,6 +22,11 @@ const EXAMPLES: { [K in ServerActionKind]: Extract<ServerAction, { kind: K }> } 
   "space.create": { kind: "space.create", name: "todo", source: "spaces/todo" },
   "space.publish": { kind: "space.publish", name: "todo" },
   "space.delete": { kind: "space.delete", name: "todo" },
+  "connector.call": {
+    kind: "connector.call",
+    credentialRef: "private words",
+    call: { op: "gmail.send", to: "a@example.com", subject: "private words", body: "private words" },
+  },
 };
 const all = Object.values(EXAMPLES);
 const LEVELS: AutonomyLevel[] = [0, 1, 2, 3, 4];

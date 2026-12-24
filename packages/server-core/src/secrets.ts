@@ -2,10 +2,11 @@ import { createCipheriv, createDecipheriv, randomBytes, type KeyObject } from "n
 import { inspect } from "node:util";
 import { z } from "zod";
 import { Identifier, IsoTimestamp } from "@particle/contracts";
+import type { ServerAction } from "./actions";
 import { findRunningTask } from "./approval";
 import { canonicalJson } from "./digest";
 import type { ExecutionAuthority, ExecutionGrant } from "./execution";
-import { isVerifiedOwner, type WorkerIdentity } from "./identity";
+import { isIdentityRevoked, isVerifiedOwner, type WorkerIdentity } from "./identity";
 import type { SessionStore } from "./ports";
 import { SessionState, type Actor } from "./state";
 import { testDoublesAllowed } from "./test-doubles";
@@ -70,7 +71,7 @@ const Base64 = z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/);
 export const SecretScope = z
   .object({
     tools: z.array(Identifier).min(1).max(20),
-    actions: z.array(z.enum(["browser.fill_credential"])).min(1),
+    actions: z.array(z.enum(["browser.fill_credential", "connector.call", "model.call"])).min(1),
   })
   .strict();
 export type SecretScope = z.infer<typeof SecretScope>;
@@ -143,13 +144,30 @@ export interface SecretBroker {
   use(request: SecretRequest, enter: (secret: SecretValue) => Promise<boolean>): Promise<SecretUse>;
 }
 
+/** `origin` is where the key will be sent, and `tool` is the provider it is sent to. */
+export type ModelKeyRequest = { ownerId: string; ref: string; origin: string; tool: string };
+
+/**
+ * Lends the key of a model provider. No task stands behind a chat, so it asks for the owner in
+ * person, and for a scope that names both the provider and `model.call`.
+ */
+export interface ModelKeyLender {
+  lendModelKey(request: ModelKeyRequest, by: Actor, enter: (secret: SecretValue) => Promise<boolean>): Promise<SecretUse>;
+}
+
+/** The secret an action names, for the kinds of action that may name one. */
+function credentialOf(action: ServerAction): { kind: "browser.fill_credential" | "connector.call"; ref: string } | undefined {
+  if (action.kind !== "browser.fill_credential" && action.kind !== "connector.call") return undefined;
+  return { kind: action.kind, ref: action.credentialRef };
+}
+
 /** Everything around the ciphertext is authenticated with it, so rows cannot be swapped or widened. */
 function boundTo(secret: Omit<SealedSecret, "iv" | "tag" | "ciphertext">): Buffer {
   const { ownerId, ref, origins, scope, createdAt, keyId } = secret;
   return Buffer.from(canonicalJson({ v: 1, ownerId, ref, origins, scope, createdAt, keyId }), "utf8");
 }
 
-export class EncryptedSecretBroker implements SecretBroker {
+export class EncryptedSecretBroker implements SecretBroker, ModelKeyLender {
   constructor(
     private readonly deps: {
       vault: SecretVault;
@@ -212,11 +230,12 @@ export class EncryptedSecretBroker implements SecretBroker {
     const state = SessionState.safeParse(await this.deps.sessions.load(request.sessionId));
     if (!state.success) return { ok: false, code: "not_allowed" };
     const running = findRunningTask(state.data, request.taskId);
-    if (!running.ok || running.task.action.kind !== "browser.fill_credential") return { ok: false, code: "not_allowed" };
+    const named = running.ok ? credentialOf(running.task.action) : undefined;
+    if (!named) return { ok: false, code: "not_allowed" };
 
     const { ownerId } = state.data.session;
-    const sealed = await this.deps.vault.get(ownerId, running.task.action.credentialRef);
-    if (!sealed || sealed.ownerId !== ownerId || sealed.ref !== running.task.action.credentialRef) {
+    const sealed = await this.deps.vault.get(ownerId, named.ref);
+    if (!sealed || sealed.ownerId !== ownerId || sealed.ref !== named.ref) {
       return { ok: false, code: "secret_unavailable" };
     }
     if (!sealed.origins.includes(request.origin)) return { ok: false, code: "origin_not_allowed" };
@@ -228,11 +247,32 @@ export class EncryptedSecretBroker implements SecretBroker {
         return { ok: false, code: "not_allowed" };
       }
       const { scope } = sealed;
-      if (!scope || !scope.tools.includes(lent.claims.tool) || !scope.actions.includes(running.task.action.kind)) {
+      if (!scope || !scope.tools.includes(lent.claims.tool) || !scope.actions.includes(named.kind)) {
         return { ok: false, code: "scope_not_allowed" };
       }
     }
+    return this.lendOpened(sealed, enter);
+  }
 
+  async lendModelKey(
+    { ownerId, ref, origin, tool }: ModelKeyRequest,
+    by: Actor,
+    enter: (secret: SecretValue) => Promise<boolean>,
+  ): Promise<SecretUse> {
+    if (!isVerifiedOwner(by, ownerId, this.deps.clock()) || (await isIdentityRevoked(by))) {
+      return { ok: false, code: "not_allowed" };
+    }
+    const sealed = await this.deps.vault.get(ownerId, ref);
+    if (!sealed || sealed.ownerId !== ownerId || sealed.ref !== ref) return { ok: false, code: "secret_unavailable" };
+    if (!sealed.origins.includes(origin)) return { ok: false, code: "origin_not_allowed" };
+    const { scope } = sealed;
+    if (!scope || !scope.tools.includes(tool) || !scope.actions.includes("model.call")) {
+      return { ok: false, code: "scope_not_allowed" };
+    }
+    return this.lendOpened(sealed, enter);
+  }
+
+  private async lendOpened(sealed: SealedSecret, enter: (secret: SecretValue) => Promise<boolean>): Promise<SecretUse> {
     const secret = this.open(sealed);
     if (!secret) return { ok: false, code: "secret_unavailable" };
     try {

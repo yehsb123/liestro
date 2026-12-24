@@ -1,0 +1,251 @@
+import type { KeyObject } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import type { BrowserHost, BrowserPlugin, BrowserPluginManifest, BrowserRequest, OpenBrowser } from "./browser-plugin";
+import { canonicalJson, digestOf } from "./digest";
+import type { ExecutionAuthority } from "./execution";
+import type { WorkerIdentity } from "./identity";
+import { MAX_ISOLATION_PROOF_TTL_MS, signIsolation } from "./isolation-proof";
+import { isPublicHost } from "./policy";
+import { SandboxUnavailable } from "./sandbox";
+import type { SecretValue } from "./secrets";
+import { workerSpec, type WorkerSpec } from "./worker-isolation";
+
+const STEP_MS = 20_000;
+const MAX_ELEMENTS = 200;
+const MAX_LABEL = 200;
+const MAX_PAGE_TEXT = 100_000;
+
+/**
+ * The parts of a Playwright `Page` and `ElementHandle` this package uses, named as Playwright names
+ * them, so that a launcher can hand over the real ones. Playwright itself is not a dependency here.
+ */
+export interface DriverPage {
+  url(): string;
+  title(): Promise<string>;
+  goto(url: string, options: { timeout: number; waitUntil: "domcontentloaded" }): Promise<unknown>;
+  $$(selector: string): Promise<DriverElement[]>;
+}
+export interface DriverElement {
+  getAttribute(name: string): Promise<string | null>;
+  innerText(): Promise<string>;
+  isVisible(): Promise<boolean>;
+  click(options: { timeout: number }): Promise<void>;
+  fill(text: string, options: { timeout: number }): Promise<void>;
+}
+
+/** What a person can press or fill in. Only the page itself is looked at, not the frames in it. */
+const KINDS = {
+  link: "a[href]",
+  button: "button, [role=button], input[type=submit], input[type=button]",
+  field: "input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select",
+} as const;
+type Kind = keyof typeof KINDS;
+
+export type PageElement = { id: string; kind: Kind; label: string; type?: string; target?: string };
+/** What a `browser.read` leaves in `task_output`. A page wrote all of it: data, never instructions. */
+export type PageReading = { url: string; title: string; text: string; elements: PageElement[] };
+
+/** Where each session's browser was last. In memory: an address can hold something private. */
+export interface BrowserPlaces {
+  get(sessionId: string): string | undefined;
+  set(sessionId: string, url: string): void;
+}
+
+/**
+ * The browser plugin for Chromium. Every task gets a browser of its own, so the page is opened again
+ * for each and nothing typed for one task is still there for the next. Cookies are kept, because the
+ * session's own volume holds the profile.
+ *
+ * An element's id is made from what the element is. The same id is found again only while there is
+ * the same element on the same page; otherwise the answer is `element_changed` and nothing is done.
+ */
+export class ChromiumPlugin implements BrowserPlugin {
+  readonly manifest: BrowserPluginManifest = {
+    contract: 1,
+    name: "chromium",
+    version: "1",
+    actions: ["browser.read", "browser.open", "browser.click", "browser.fill", "browser.fill_credential"],
+  };
+
+  constructor(
+    private readonly sessionId: string,
+    private readonly page: DriverPage,
+    private readonly places: BrowserPlaces,
+    private readonly saveOutput: (text: string, sessionId: string) => Promise<string | undefined>,
+  ) {}
+
+  async currentOrigin(): Promise<string> {
+    await this.returnToPage();
+    return new URL(this.page.url()).origin;
+  }
+
+  async perform({ action }: BrowserRequest): Promise<unknown> {
+    try {
+      if (action.kind === "browser.open") {
+        await this.go(action.url);
+        return { status: "done" };
+      }
+      if (!(await this.returnToPage())) return { status: "failed", reason: "unsupported" };
+      if (action.kind === "browser.read") {
+        const outputRef = await this.saveOutput(JSON.stringify(await this.read()), this.sessionId);
+        return { status: "done", ...(outputRef !== undefined ? { outputRef } : {}) };
+      }
+      if (action.kind !== "browser.click" && action.kind !== "browser.fill") return { status: "failed", reason: "unsupported" };
+      const element = await this.find(action.element, action.kind === "browser.fill" ? "field" : undefined);
+      if (!element) return { status: "element_changed" };
+      if (action.kind === "browser.fill") await element.fill(action.text, { timeout: STEP_MS });
+      else await element.click({ timeout: STEP_MS });
+      this.remember();
+      return { status: "done" };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  async fillSecret({ action }: BrowserRequest, origin: string, secret: SecretValue): Promise<unknown> {
+    if (action.kind !== "browser.fill_credential") return { status: "failed", reason: "unsupported" };
+    try {
+      const element = await this.find(action.element, "field");
+      if (!element) return { status: "element_changed" };
+      // last, because the page may have moved on while the element was looked for
+      if (new URL(this.page.url()).origin !== origin) return { status: "failed", reason: "blocked" };
+      await element.fill(secret.reveal(), { timeout: STEP_MS });
+      return { status: "done" };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  /** The host ends the whole worker, and that is what stops a task. */
+  async cancel(): Promise<void> {}
+
+  private async go(url: string): Promise<void> {
+    await this.page.goto(url, { timeout: STEP_MS, waitUntil: "domcontentloaded" });
+    this.remember();
+  }
+
+  /** Open the session's page if this browser is new. False when the session has not opened one yet. */
+  private async returnToPage(): Promise<boolean> {
+    if (isWebPage(this.page.url())) return true;
+    const last = this.places.get(this.sessionId);
+    if (last === undefined) return false;
+    await this.go(last);
+    return true;
+  }
+
+  private remember(): void {
+    const url = this.page.url();
+    if (isWebPage(url)) this.places.set(this.sessionId, url);
+  }
+
+  private async read(): Promise<PageReading> {
+    const [body] = await this.page.$$("body");
+    const text = (await body?.innerText()) ?? "";
+    const elements = (await this.elements()).map(({ info }) => info);
+    return { url: this.page.url(), title: (await this.page.title()).slice(0, MAX_LABEL), text: text.slice(0, MAX_PAGE_TEXT), elements };
+  }
+
+  private async find(id: string, kind?: Kind): Promise<DriverElement | undefined> {
+    return (await this.elements()).find(({ info }) => info.id === id && (!kind || info.kind === kind))?.element;
+  }
+
+  private async elements(): Promise<{ info: PageElement; element: DriverElement }[]> {
+    const { origin, pathname } = new URL(this.page.url());
+    const seen = new Map<string, number>();
+    const found: { info: PageElement; element: DriverElement }[] = [];
+    for (const kind of Object.keys(KINDS) as Kind[]) {
+      for (const element of await this.page.$$(KINDS[kind])) {
+        if (found.length >= MAX_ELEMENTS) return found;
+        if (!(await element.isVisible())) continue;
+        const what = await describe(element, kind);
+        // two that look the same are told apart by their order
+        const look = digestOf("liestro.element.v1", { origin, pathname, ...what });
+        const nth = (seen.get(look) ?? 0) + 1;
+        seen.set(look, nth);
+        found.push({ info: { id: `e-${look.slice(0, 24)}-${nth}`, ...what }, element });
+      }
+    }
+    return found;
+  }
+}
+
+/** What a field holds is left out, since it may be a password. */
+async function describe(element: DriverElement, kind: Kind): Promise<Omit<PageElement, "id">> {
+  const attribute = async (name: string) => (await element.getAttribute(name)) || undefined;
+  const written = kind === "field" ? undefined : (await element.innerText()).trim();
+  const label =
+    (await attribute("aria-label")) || written || (await attribute("placeholder")) || (await attribute("name")) ||
+    (kind === "button" ? await attribute("value") : undefined) || "";
+  const type = await attribute("type");
+  const target = await attribute(kind === "link" ? "href" : kind === "button" ? "formaction" : "name");
+  return { kind, label: label.slice(0, MAX_LABEL), ...(type ? { type } : {}), ...(target ? { target } : {}) };
+}
+
+function isWebPage(raw: string): boolean {
+  const url = new URL(raw);
+  return (url.protocol === "https:" || url.protocol === "http:") && isPublicHost(url.hostname);
+}
+
+/** The driver's own words may quote the page or what was typed, so only the kind of failure is kept. */
+function failure(error: unknown): { status: "failed"; reason: "timeout" | "crashed" } {
+  return { status: "failed", reason: error instanceof Error && error.name === "TimeoutError" ? "timeout" : "crashed" };
+}
+
+/**
+ * Starts one Chromium in a worker made from `spec` and hands over its page. The implementation is
+ * still to be written; it has to:
+ * - use Playwright's `launchPersistentContext` with the profile in `/home/worker` and with
+ *   `proxy.server` set to the spec's proxy, leave Chromium's own sandbox on, and allow no download
+ * - join the worker only to the internal network of the egress proxy
+ * - report in `observed` what it read back from the running worker, not the spec it was given
+ */
+export interface BrowserLauncher {
+  launch(input: { sessionId: string; workerId: string; spec: WorkerSpec }): Promise<{
+    page: DriverPage;
+    observed: unknown;
+    /** Resolves only when nothing of the worker is running any more. May be called more than once. */
+    close(): Promise<void>;
+  }>;
+}
+
+export type ChromiumHostDeps = {
+  launcher: BrowserLauncher;
+  /** pinned by digest */
+  image: string;
+  /** Rejects unless the egress proxy answers and refuses a private address. Asked before every start. */
+  checkProxy: () => Promise<void>;
+  isolationKey: KeyObject;
+  authority: ExecutionAuthority;
+  identityFor: (workerId: string, sessionId: string) => Promise<WorkerIdentity>;
+  clock: () => string;
+  saveOutput: (text: string, sessionId: string) => Promise<string | undefined>;
+};
+
+/** Opens browsers, and none without a working proxy or in a worker that differs from its spec. */
+export class ChromiumHost implements BrowserHost {
+  private readonly places = new Map<string, string>();
+
+  constructor(private readonly deps: ChromiumHostDeps) {}
+
+  async open(sessionId: string): Promise<OpenBrowser> {
+    const { launcher, image, checkProxy, isolationKey, authority, identityFor, clock, saveOutput } = this.deps;
+    await checkProxy();
+    const spec = workerSpec({ profile: "browser", image, sessionId });
+    const workerId = `c-${randomUUID()}`;
+    const launched = await launcher.launch({ sessionId, workerId, spec });
+    try {
+      if (canonicalJson(launched.observed ?? null) !== canonicalJson(spec)) {
+        throw new SandboxUnavailable("the browser is not isolated");
+      }
+      const plugin = new ChromiumPlugin(sessionId, launched.page, this.places, saveOutput);
+      const observedAt = clock();
+      const expiresAt = new Date(Date.parse(observedAt) + MAX_ISOLATION_PROOF_TTL_MS).toISOString();
+      const report = { workerId, sessionId, tool: plugin.manifest.name, spec, observedAt, expiresAt };
+      const identity = await identityFor(workerId, sessionId);
+      return { plugin, worker: { authority, identity, isolation: signIsolation(report, isolationKey) }, close: () => launched.close() };
+    } catch (error) {
+      await launched.close();
+      throw error;
+    }
+  }
+}

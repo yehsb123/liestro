@@ -83,6 +83,25 @@ describe("the memory tool", () => {
     expect(entries.length + omitted).toBe(20);
   });
 
+  it("keeps what is about one person or group apart, as MemoryFiles does", async () => {
+    const files = new MemoryFiles(dir);
+    const kim = { kind: "person" as const, name: "Kim" };
+    const team = { kind: "group" as const, name: "Kim" };
+    await files.save("커피를 좋아함", "2026-12-01T00:00:00.000Z", kim);
+    await files.save("커피는 월요일", "2026-12-02T00:00:00.000Z", team);
+    await files.save("커피 원두", "2026-12-03T00:00:00.000Z");
+    // whom it is about comes after the folder, so the folder is not the last argument here
+    const about = (subject: typeof kim | typeof team) => {
+      const [, ...args] = memoryTool.argv({ kind: "memory.search", query: "커피", about: subject });
+      const { stdout } = spawnSync(process.execPath, [...args.slice(0, -2), dir, ...args.slice(-1)], { input: "커피", encoding: "utf8" });
+      return MemorySearchOutput.parse(JSON.parse(stdout)).entries;
+    };
+    expect(about(kim).map((e) => e.text)).toEqual(["커피를 좋아함"]);
+    expect(about({ ...team, name: "kim" }).map((e) => e.text)).toEqual(["커피는 월요일"]);
+    expect(about(kim)).toEqual((await files.search("커피", undefined, kim)).entries);
+    expect(search("커피").entries).toHaveLength(3);
+  });
+
   it("has nothing to run for blank text or an action of another tool", () => {
     expect(memoryTool.argv({ kind: "memory.save", text: " \n" })).toEqual([]);
     expect(memoryTool.argv({ kind: "file.read", path: "a" })).toEqual([]);

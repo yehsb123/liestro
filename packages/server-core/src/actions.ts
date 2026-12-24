@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Identifier, type RiskLevel } from "@particle/contracts";
+import { ConnectorCall } from "./connector-calls";
 import { digestOf } from "./digest";
 
 /** Longest text one action may carry: a page of a document, not a whole archive. */
@@ -41,6 +42,10 @@ export const WebUrl = z
 
 const Text = z.string().max(MAX_ACTION_TEXT);
 
+/** Whom a memory is about. Left out, it is about nobody in particular. */
+export const MemorySubject = z.object({ kind: z.enum(["person", "group"]), name: Identifier }).strict();
+export type MemorySubject = z.infer<typeof MemorySubject>;
+
 /**
  * Everything the agent can ask a server to do. The model fills one of these in; it never writes
  * code that this runtime runs. Every object is strict, so an extra field such as a risk the model
@@ -53,8 +58,8 @@ export const ServerAction = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("file.read"), path: WorkspacePath }).strict(),
   z.object({ kind: z.literal("file.write"), path: WorkspacePath, text: Text }).strict(),
   z.object({ kind: z.literal("file.delete"), path: WorkspacePath }).strict(),
-  z.object({ kind: z.literal("memory.search"), query: Text }).strict(),
-  z.object({ kind: z.literal("memory.save"), text: Text }).strict(),
+  z.object({ kind: z.literal("memory.search"), query: Text, about: MemorySubject.optional() }).strict(),
+  z.object({ kind: z.literal("memory.save"), text: Text, about: MemorySubject.optional() }).strict(),
   z.object({ kind: z.literal("browser.read") }).strict(),
   z.object({ kind: z.literal("browser.open"), url: WebUrl }).strict(),
   z.object({ kind: z.literal("browser.click"), element: Identifier }).strict(),
@@ -68,6 +73,7 @@ export const ServerAction = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("space.create"), name: Identifier, source: WorkspacePath }).strict(),
   z.object({ kind: z.literal("space.publish"), name: Identifier }).strict(),
   z.object({ kind: z.literal("space.delete"), name: Identifier }).strict(),
+  z.object({ kind: z.literal("connector.call"), credentialRef: Identifier, call: ConnectorCall }).strict(),
 ]);
 export type ServerAction = z.infer<typeof ServerAction>;
 export type ServerActionKind = ServerAction["kind"];
@@ -97,6 +103,8 @@ export const ACTION_RISK: Readonly<Record<ServerActionKind, RiskLevel>> = {
   "space.create": "safe_write",
   "space.publish": "external_effect",
   "space.delete": "destructive",
+  // reading as well: it goes out under the person's name, and what it asks for can carry data out
+  "connector.call": "external_effect",
 };
 
 export function riskOf(action: ServerAction): RiskLevel {
@@ -129,6 +137,8 @@ export function auditTarget(action: ServerAction): string | undefined {
     case "space.publish":
     case "space.delete":
       return action.name;
+    case "connector.call":
+      return action.call.op;
     default:
       return undefined;
   }
@@ -170,6 +180,8 @@ export function resourceOf(action: ServerAction): string {
     case "space.publish":
     case "space.delete":
       return `space:${action.name}`;
+    case "connector.call":
+      return `connector:${JSON.stringify([action.call.op, action.credentialRef])}`;
   }
 }
 

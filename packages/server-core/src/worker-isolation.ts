@@ -9,8 +9,11 @@ import { digestOf } from "./digest";
  * It lists what is allowed. Every object is strict, so an option nobody thought about, such as
  * `capAdd`, `devices` or `extraHosts`, is refused rather than passed on.
  */
-export const WorkerProfile = z.enum(["browser", "desktop", "code", "space", "memory"]);
+export const WorkerProfile = z.enum(["browser", "desktop", "code", "space", "memory", "connector"]);
 export type WorkerProfile = z.infer<typeof WorkerProfile>;
+
+/** None of these runs code a model wrote. */
+const NETWORKED: ReadonlySet<WorkerProfile> = new Set<WorkerProfile>(["browser", "desktop", "connector"]);
 
 /** A named volume or memory. A name cannot hold a slash, so it cannot be a path on the host. */
 const VolumeName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,99}$/);
@@ -60,8 +63,8 @@ export const WorkerSpec = z
   })
   .strict()
   .superRefine((spec, ctx) => {
-    if (spec.profile !== "browser" && spec.profile !== "desktop" && spec.network !== "none") {
-      ctx.addIssue({ code: "custom", message: "only a browser or a desktop gets a network", path: ["network"] });
+    if (!NETWORKED.has(spec.profile) && spec.network !== "none") {
+      ctx.addIssue({ code: "custom", message: "only a browser, a desktop or a connector gets a network", path: ["network"] });
     }
     if (spec.seccomp === "chromium" && spec.profile !== "browser" && spec.profile !== "desktop") {
       ctx.addIssue({ code: "custom", message: "only a profile with Chromium in it needs this", path: ["seccomp"] });
@@ -76,12 +79,14 @@ const LIMITS: Record<WorkerProfile, WorkerSpec["limits"]> = {
   code: { memoryMb: 2_048, cpus: 2, pids: 256, shmMb: 64 },
   space: { memoryMb: 512, cpus: 1, pids: 128, shmMb: 64 },
   memory: { memoryMb: 256, cpus: 0.5, pids: 64, shmMb: 16 },
+  connector: { memoryMb: 256, cpus: 0.5, pids: 64, shmMb: 16 },
 };
 
 /** The spec for one session's worker. Its volume belongs to that session and that profile alone. */
 export function workerSpec(input: { profile: WorkerProfile; image: string; sessionId: string }): WorkerSpec {
   const { profile, image, sessionId } = input;
   const web = profile === "browser" || profile === "desktop";
+  const networked = NETWORKED.has(profile);
   const volume = `doom-${profile}-${digestOf("doom.volume.v1", { sessionId, profile }).slice(0, 32)}`;
   return WorkerSpec.parse({
     profile,
@@ -94,13 +99,13 @@ export function workerSpec(input: { profile: WorkerProfile; image: string; sessi
     seccomp: web ? "chromium" : "default",
     pid: "private",
     ipc: "private",
-    network: web ? "proxy-only" : "none",
+    network: networked ? "proxy-only" : "none",
     mounts: [
       { type: "volume", volume, target: web ? "/home/worker" : "/workspace", readOnly: false },
       { type: "tmpfs", target: "/tmp", sizeMb: 512 },
     ],
     env: {
-      ...(web ? { HTTP_PROXY: "http://egress-proxy:3128", HTTPS_PROXY: "http://egress-proxy:3128" } : {}),
+      ...(networked ? { HTTP_PROXY: "http://egress-proxy:3128", HTTPS_PROXY: "http://egress-proxy:3128" } : {}),
       ...(profile === "desktop" ? { DISPLAY: ":99" } : {}),
     },
     limits: LIMITS[profile],

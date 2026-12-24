@@ -51,9 +51,11 @@ const PROFILE_OF: Record<ServerActionKind, WorkerProfile> = {
   "desktop.click_at": "desktop",
   "desktop.type": "desktop",
   "code.run": "code",
-  "space.create": "space",
-  "space.publish": "space",
-  "space.delete": "space",
+  // packing a Space reads the files in the code worker's volume; nothing of the Space is run
+  "space.create": "code",
+  "space.publish": "code",
+  "space.delete": "code",
+  "connector.call": "connector",
 };
 
 export function profileOf(kind: ServerActionKind): WorkerProfile {

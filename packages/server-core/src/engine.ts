@@ -268,6 +268,10 @@ function carryOut(work: Work, command: SessionCommand): RefusalCode | undefined 
       }
       return undefined;
 
+    case "desktop.share":
+      note(work, "desktop.share", { change: command.change, input: command.input });
+      return undefined;
+
     default:
       break;
   }

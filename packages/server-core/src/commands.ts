@@ -41,6 +41,8 @@ export const SessionCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("approval.approve"), taskId: Identifier }).strict(),
   z.object({ type: z.literal("approval.reject"), taskId: Identifier }).strict(),
   z.object({ type: z.literal("approvals.expire") }).strict(),
+  /** the owner began or stopped watching the desktop; `input` says whether they could also use it */
+  z.object({ type: z.literal("desktop.share"), change: z.enum(["opened", "closed"]), input: z.boolean() }).strict(),
 ]);
 export type SessionCommand = z.infer<typeof SessionCommand>;
 export type SessionCommandType = SessionCommand["type"];
@@ -62,6 +64,7 @@ export const COMMAND_ACTORS: Record<SessionCommandType, readonly ActorKind[]> = 
   "approval.approve": ["user"],
   "approval.reject": ["user"],
   "approvals.expire": ["system"],
+  "desktop.share": ["user", "system"],
 };
 
 export type RefusalCode =

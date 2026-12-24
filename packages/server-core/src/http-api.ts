@@ -1,0 +1,422 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { z } from "zod";
+import { AutonomyLevel, Identifier, type RiskLevel } from "@particle/contracts";
+import { riskOf, type ServerAction } from "./actions";
+import { runAgents, type Planner } from "./agents";
+import { streamChat, type ChatModel } from "./chat-stream";
+import type { RefusalCode } from "./commands";
+import type { DesktopSharing } from "./desktop-share";
+import { callerFault, dispatch, openSession } from "./dispatch";
+import { isVerifiedOwner, type Authenticated, type SignedIdentity } from "./identity";
+import type { NoticeHub } from "./notifications";
+import { PAIRING_TTL_MS, type Pairings } from "./pairing";
+import { phonePage } from "./phone-page";
+import type { SessionStore } from "./ports";
+import type { RevocationResult } from "./revocation";
+import { createSchedule, type ScheduleStore } from "./schedules";
+import { SecretInfo, SecretValue, type SecretBroker } from "./secrets";
+import { spacesOf } from "./space-server";
+import { SessionState, isFinished, type Actor, type ServerSession, type TaskStatus } from "./state";
+
+const MAX_BODY = 1_000_000;
+const HEARTBEAT_MS = 15_000;
+/** The newest finished tasks a phone is shown. Everything unfinished is always there. */
+const SHOWN_FINISHED = 50;
+
+/** What a phone draws. It is worked out here, so that no client has to know the rules. */
+export type SessionView = {
+  session: ServerSession;
+  /** cards to answer, the one that lapses first at the top */
+  approvals: { taskId: string; action: ServerAction; target: string; risk: RiskLevel; reasonSummary: string; askedBy: string; expiresAt: string }[];
+  tasks: {
+    id: string; action: ServerAction; risk: RiskLevel; status: TaskStatus; reasonSummary: string; askedBy: string;
+    updatedAt: string; hasOutput: boolean; canCancel: boolean; failure?: string; outcomeUnknown?: true;
+  }[];
+};
+
+export function sessionView(state: SessionState): SessionView {
+  const open = state.tasks.filter((t) => !isFinished(t.status));
+  const finished = state.tasks
+    .filter((t) => isFinished(t.status))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .slice(0, SHOWN_FINISHED);
+  return {
+    session: state.session,
+    approvals: state.approvals
+      .filter((a) => a.status === "pending")
+      .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt))
+      .flatMap(({ taskId, action, target, risk, expiresAt }) => {
+        const task = state.tasks.find((t) => t.id === taskId);
+        return task ? [{ taskId, action, target, risk, expiresAt, reasonSummary: task.reasonSummary, askedBy: task.submittedBy.id }] : [];
+      }),
+    tasks: [...open, ...finished].map((t) => ({
+      id: t.id,
+      action: t.action,
+      risk: riskOf(t.action),
+      status: t.status,
+      reasonSummary: t.reasonSummary,
+      askedBy: t.submittedBy.id,
+      updatedAt: t.updatedAt,
+      hasOutput: t.outputRef !== undefined,
+      canCancel: !isFinished(t.status),
+      ...(t.failure !== undefined ? { failure: t.failure } : {}),
+      ...(t.outcomeUnknown ? { outcomeUnknown: true as const } : {}),
+    })),
+  };
+}
+
+export type ApiDeps = {
+  sessions: SessionStore;
+  authenticate: (credential: unknown) => Promise<Authenticated>;
+  system: () => Promise<Actor>;
+  agentFor: (sessionId: string, agentId: string) => Promise<Actor>;
+  clock: () => string;
+  /** called after anything that may have queued work */
+  kick: (sessionId: string) => void;
+  /** both are made for one person, because the key they are asked with belongs to that person */
+  chatModel: (owner: Actor) => ChatModel;
+  planner: (owner: Actor) => Planner;
+  schedules: ScheduleStore;
+  secrets: SecretBroker;
+  sharing: DesktopSharing;
+  pairings: Pairings;
+  notices: NoticeHub;
+  readOutput: (sessionId: string, outputRef: string) => Promise<string | undefined>;
+  /** the full address of a Space, on its own origin */
+  spaceUrl: (space: { sessionId: string; name: string }, preview: boolean) => string;
+  revoke: (subject: unknown, by: Actor) => Promise<RevocationResult>;
+  /**
+   * Whether the person has just unlocked their device, asked before an approval and before a new
+   * device is let in. A WebAuthn assertion is what it is meant for. Without it neither is checked.
+   */
+  confirmPresence?: (actor: Actor, assertion: unknown) => Promise<boolean>;
+  /** for whoever runs the server; it is never given what a request said */
+  say: (line: string) => void;
+};
+
+/** How a credential travels: `Authorization: Bearer <this>`. */
+export function encodeCredential(credential: SignedIdentity): string {
+  return Buffer.from(JSON.stringify(credential), "utf8").toString("base64url");
+}
+
+function credentialIn(req: IncomingMessage): unknown {
+  const text = /^Bearer ([A-Za-z0-9_-]{1,8000})$/.exec(req.headers.authorization ?? "")?.[1];
+  try {
+    return text && JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+type Reply = { status: number; body: unknown };
+const ok = (body: unknown): Reply => ({ status: 200, body });
+
+const STATUS: Partial<Record<RefusalCode, number>> = {
+  invalid_command: 400,
+  unauthenticated: 401,
+  identity_expired: 401,
+  identity_revoked: 401,
+  actor_not_allowed: 403,
+  wrong_session: 403,
+  session_not_found: 404,
+  task_not_found: 404,
+  too_many_open_tasks: 429,
+  check_failed: 503,
+  sandbox_unavailable: 503,
+};
+
+function refusal(code: RefusalCode): Reply {
+  // a stranger is not told which sessions there are
+  const told = code === "not_owner" ? "session_not_found" : code;
+  return { status: STATUS[told] ?? 409, body: { code: told } };
+}
+
+class BadRequest extends Error {
+  constructor(readonly status: number) {
+    super("the request cannot be read");
+  }
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) throw new BadRequest(415);
+  // said before any of it is read; one that hides its length is cut off below, without an answer
+  if (Number(req.headers["content-length"] ?? 0) > MAX_BODY) throw new BadRequest(413);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new BadRequest(413);
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new BadRequest(400);
+  }
+}
+
+const NewSession = z.object({ sessionId: Identifier.optional(), autonomyLevel: AutonomyLevel.optional() }).strict();
+const NewTask = z.object({ taskId: Identifier.optional(), action: z.unknown(), reasonSummary: z.string().optional() }).strict();
+const NewSecret = SecretInfo.omit({ ownerId: true, createdAt: true }).extend({ value: z.string().min(1).max(4_000) }).strict();
+const Presence = z.object({ assertion: z.unknown() }).strict();
+
+type Call = {
+  actor: Actor;
+  req: IncomingMessage;
+  res: ServerResponse;
+  /** fires when the caller hangs up */
+  left: AbortSignal;
+  body<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>): Promise<T>;
+};
+/** Answers with nothing when it has written the response itself. `a` and `b` are the parts of the path. */
+type Handler = (call: Call, a: string, b: string) => Promise<Reply | undefined>;
+
+/**
+ * The way in over HTTP, as a listener for `node:http`. It says who is calling and passes on what they
+ * want; what is allowed is decided behind it. Only people come in here: an agent's or a worker's
+ * credential is refused, and nobody can act as the server.
+ *
+ * It has no TLS. It is meant for loopback, with a private network or a TLS proxy in front.
+ */
+export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) => void {
+  const { sessions, clock, kick, schedules, secrets, sharing, pairings, notices } = deps;
+  const contextOf = ({ actor }: Call) => ({ now: clock(), actor });
+
+  const owned = async ({ actor }: Call, sessionId: string): Promise<SessionState | undefined> => {
+    const loaded = await sessions.load(sessionId);
+    if (!loaded) return undefined;
+    const state = SessionState.parse(loaded);
+    return state.session.ownerId === actor.id ? state : undefined;
+  };
+  const withOwned = async (call: Call, sessionId: string, answer: (state: SessionState) => Promise<Reply> | Reply): Promise<Reply> => {
+    const state = await owned(call, sessionId);
+    return state ? answer(state) : refusal("session_not_found");
+  };
+  const send = async (call: Call, sessionId: string, command: unknown): Promise<Reply> => {
+    const saved = await dispatch(sessions, sessionId, command, contextOf(call));
+    if (!saved.ok) return refusal(saved.code);
+    kick(sessionId);
+    return ok(sessionView(saved.state));
+  };
+  const present = async (call: Call): Promise<boolean> => {
+    const { assertion } = await call.body(Presence);
+    return !deps.confirmPresence || (await deps.confirmPresence(call.actor, assertion));
+  };
+  const simple = (type: string): Handler => (call, id) => send(call, id, { type });
+
+  const routes: Record<string, Handler> = {
+    "GET /v1/sessions": async (call) => {
+      const found = await Promise.all((await sessions.list({ ownerId: call.actor.id })).map((id) => owned(call, id)));
+      return ok(
+        found.flatMap((state) =>
+          state ? [{ ...state.session, waiting: state.approvals.filter((a) => a.status === "pending").length }] : [],
+        ),
+      );
+    },
+    "POST /v1/sessions": async (call) => {
+      const { sessionId = randomUUID(), autonomyLevel } = await call.body(NewSession);
+      const opened = await openSession(sessions, { sessionId, autonomyLevel }, contextOf(call));
+      if (!opened.ok) return refusal(opened.code);
+      // the sandbox makes a session's folders when it needs them, so there is nothing to wait for
+      const ready = await dispatch(sessions, sessionId, { type: "session.ready" }, { now: clock(), actor: await deps.system() });
+      return ready.ok ? { status: 201, body: sessionView(ready.state) } : refusal(ready.code);
+    },
+    "GET /v1/sessions/:a": (call, id) => withOwned(call, id, (state) => ok(sessionView(state))),
+    "POST /v1/sessions/:a/pause": simple("session.pause"),
+    "POST /v1/sessions/:a/resume": simple("session.resume"),
+    "POST /v1/sessions/:a/stop": simple("session.stop"),
+    "POST /v1/sessions/:a/autonomy": async (call, id) => {
+      const { level } = await call.body(z.object({ level: AutonomyLevel }).strict());
+      return send(call, id, { type: "session.set_autonomy", level });
+    },
+    "GET /v1/sessions/:a/audit": (call, id) => withOwned(call, id, async () => ok(await sessions.listAudit(id))),
+
+    "POST /v1/sessions/:a/tasks": async (call, id) => {
+      const { taskId = randomUUID(), action, reasonSummary = "The owner asked for this." } = await call.body(NewTask);
+      return send(call, id, { type: "task.submit", taskId, action, reasonSummary });
+    },
+    "POST /v1/sessions/:a/tasks/:b/approve": async (call, id, taskId) =>
+      (await present(call)) ? send(call, id, { type: "approval.approve", taskId }) : { status: 403, body: { code: "presence_required" } },
+    "POST /v1/sessions/:a/tasks/:b/reject": (call, id, taskId) => send(call, id, { type: "approval.reject", taskId }),
+    "POST /v1/sessions/:a/tasks/:b/cancel": (call, id, taskId) => send(call, id, { type: "task.cancel", taskId }),
+    "GET /v1/sessions/:a/tasks/:b/output": (call, id, taskId) =>
+      withOwned(call, id, async (state) => {
+        const ref = state.tasks.find((t) => t.id === taskId)?.outputRef;
+        const text = ref && (await deps.readOutput(id, ref));
+        // inside JSON, so that a page or a file somebody else wrote is never shown as a document
+        return typeof text === "string" ? ok({ text }) : refusal("task_not_found");
+      }),
+
+    "POST /v1/sessions/:a/chat": async (call, id) => {
+      const { messages } = await call.body(z.object({ messages: z.unknown() }).strict());
+      const write = eventStream(call);
+      const chat = { store: sessions, model: deps.chatModel(call.actor), signal: call.left };
+      for await (const event of streamChat(chat, id, messages, contextOf(call))) await write(event.type, event);
+      call.res.end();
+      return undefined;
+    },
+    "POST /v1/sessions/:a/agents": async (call, id) => {
+      const { goals } = await call.body(z.object({ goals: z.unknown() }).strict());
+      const team = { store: sessions, planner: deps.planner(call.actor), agentFor: deps.agentFor, clock };
+      const result = await runAgents(team, id, goals, contextOf(call), call.left);
+      if (!result.ok) return refusal(result.code);
+      kick(id);
+      return ok(result.agents);
+    },
+
+    "GET /v1/schedules": async ({ actor }) => ok((await schedules.list()).filter((s) => s.ownerId === actor.id)),
+    "POST /v1/sessions/:a/schedules": async (call, id) => {
+      const made = await createSchedule({ store: sessions, schedules }, id, await call.body(z.unknown()), contextOf(call));
+      return made.ok ? { status: 201, body: made.schedule } : refusal(made.code);
+    },
+    "DELETE /v1/schedules/:a": async ({ actor }, id) => {
+      const held = (await schedules.list()).find((s) => s.id === id && s.ownerId === actor.id);
+      return held && (await schedules.delete(id)) ? ok({}) : { status: 404, body: { code: "schedule_not_found" } };
+    },
+
+    "GET /v1/sessions/:a/spaces": (call, id) =>
+      withOwned(call, id, (state) =>
+        ok(
+          spacesOf(state).map(({ name, publishedRef }) => ({
+            name,
+            previewUrl: deps.spaceUrl({ sessionId: id, name }, true),
+            ...(publishedRef ? { publicUrl: deps.spaceUrl({ sessionId: id, name }, false) } : {}),
+          })),
+        ),
+      ),
+
+    "POST /v1/sessions/:a/desktop": async (call, id) => {
+      const opened = await sharing.open(id, await call.body(z.unknown()), contextOf(call));
+      return opened.ok ? ok({ sdp: opened.sdp }) : refusal(opened.code);
+    },
+    "POST /v1/sessions/:a/desktop/candidates": async (call, id) => {
+      const code = await sharing.addCandidate(id, await call.body(z.unknown()), contextOf(call));
+      return code ? refusal(code) : ok({});
+    },
+    "DELETE /v1/sessions/:a/desktop": (call, id) =>
+      withOwned(call, id, async () => {
+        await sharing.close(id);
+        return ok({});
+      }),
+
+    "GET /v1/secrets": async ({ actor }) => ok(await secrets.list(actor.id, actor)),
+    "POST /v1/secrets": async (call) => {
+      const { value, ...info } = await call.body(NewSecret);
+      return { status: 201, body: await secrets.store({ ...info, ownerId: call.actor.id, value: new SecretValue(value) }, call.actor) };
+    },
+    "DELETE /v1/secrets/:a": async ({ actor }, ref) =>
+      (await secrets.remove(actor.id, ref, actor)) ? ok({}) : { status: 404, body: { code: "secret_not_found" } },
+
+    "POST /v1/devices": async (call) =>
+      (await present(call))
+        ? { status: 201, body: { code: pairings.offer(call.actor.id), expiresInMs: PAIRING_TTL_MS } }
+        : { status: 403, body: { code: "presence_required" } },
+    "POST /v1/devices/:a/revoke": async ({ actor }, deviceId) => {
+      const result = await deps.revoke({ kind: "device", userId: actor.id, deviceId }, actor);
+      return result.ok ? ok({ sessions: result.sessions, pending: result.pending }) : refusal(result.code);
+    },
+    "POST /v1/renew": async ({ actor }) =>
+      actor.deviceId === undefined
+        ? refusal("actor_not_allowed")
+        : ok({ credential: encodeCredential(pairings.renew(actor.id, actor.deviceId)), deviceId: actor.deviceId }),
+
+    "GET /v1/events": async (call) => {
+      const write = eventStream(call);
+      const stop = notices.subscribe(call.actor.id, (notice) => void write("notice", notice));
+      // access may be withdrawn while this is open
+      const beat = setInterval(() => {
+        callerFault(contextOf(call), "").then(
+          (fault) => (fault ? call.res.end() : void write("beat", {})),
+          () => call.res.end(),
+        );
+      }, HEARTBEAT_MS);
+      try {
+        await write("beat", {});
+        await new Promise<void>((resolve) => {
+          if (call.left.aborted) resolve();
+          call.left.addEventListener("abort", () => resolve(), { once: true });
+        });
+      } finally {
+        clearInterval(beat);
+        stop();
+      }
+      return undefined;
+    },
+  };
+  const table = Object.entries(routes).map(([route, handler]) => {
+    const [method = "", path = ""] = route.split(" ");
+    return { method, pattern: new RegExp(`^${path.replace(/:[ab]/g, "([^/]+)")}$`), handler };
+  });
+
+  const handle = async (req: IncomingMessage, res: ServerResponse, left: AbortSignal): Promise<Reply | undefined> => {
+    const path = (req.url ?? "").split("?")[0] ?? "";
+    if (req.method === "GET" && path === "/health") return ok({ ok: true });
+    if (req.method === "GET" && path === "/") {
+      const nonce = randomBytes(16).toString("base64");
+      res.writeHead(200, { ...HEADERS, "content-type": "text/html; charset=utf-8", "content-security-policy": pagePolicy(nonce) });
+      res.end(phonePage(nonce));
+      return undefined;
+    }
+    if (req.method === "POST" && path === "/v1/pair") {
+      const { code } = z.object({ code: z.string() }).strict().parse(await readJson(req));
+      const credential = pairings.redeem(code);
+      if (!credential) return { status: 403, body: { code: "pairing_refused" } };
+      return { status: 201, body: { credential: encodeCredential(credential), deviceId: credential.claims.deviceId } };
+    }
+
+    const who = await deps.authenticate(credentialIn(req));
+    if (!who.ok) return refusal(who.code);
+    if (who.kind !== "actor" || !isVerifiedOwner(who.actor, who.actor.id, clock())) return refusal("actor_not_allowed");
+
+    for (const { method, pattern, handler } of table) {
+      const match = method === req.method ? pattern.exec(path) : null;
+      if (!match) continue;
+      const [a = "", b = ""] = match.slice(1).map(decodeURIComponent);
+      const call: Call = { actor: who.actor, req, res, left, body: async (schema) => schema.parse(await readJson(req)) };
+      return handler(call, a, b);
+    }
+    return { status: 404, body: { code: "no_such_route" } };
+  };
+
+  return (req, res) => {
+    const gone = new AbortController();
+    res.on("close", () => gone.abort());
+    res.on("error", () => gone.abort());
+    handle(req, res, gone.signal)
+      .catch((error: unknown): Reply => {
+        if (error instanceof BadRequest) return { status: error.status, body: { code: "invalid_command" } };
+        // an address that cannot be decoded, or a body that is not what it should be
+        if (error instanceof z.ZodError || error instanceof URIError) return refusal("invalid_command");
+        deps.say("a request failed inside the server");
+        return refusal("check_failed");
+      })
+      .then((reply) => {
+        if (!reply || res.writableEnded) return;
+        // a stream that broke half way cannot be given another status
+        if (res.headersSent) return void res.destroy();
+        res.writeHead(reply.status, { ...HEADERS, "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(reply.body));
+      })
+      .catch(() => res.destroy());
+  };
+}
+
+const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } as const;
+
+const pagePolicy = (nonce: string) =>
+  `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; ` +
+  "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/** Server-sent events. A write waits while the reader is behind, and ends when they are gone. */
+function eventStream({ res, left }: Call): (type: string, data: unknown) => Promise<void> {
+  // a proxy that collects the answer first would undo the streaming
+  res.writeHead(200, { ...HEADERS, "content-type": "text/event-stream; charset=utf-8", "x-accel-buffering": "no" });
+  return async (type, data) => {
+    if (left.aborted || res.writableEnded) return;
+    if (!res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)) {
+      await once(res, "drain", { signal: left }).catch(() => undefined);
+    }
+  };
+}
