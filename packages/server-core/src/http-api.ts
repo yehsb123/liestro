@@ -148,9 +148,11 @@ const STATUS: Partial<Record<RefusalCode, number>> = {
   sandbox_unavailable: 503,
 };
 
+/** A stranger is not told which sessions there are. */
+const toldOf = (code: RefusalCode): RefusalCode => (code === "not_owner" ? "session_not_found" : code);
+
 function refusal(code: RefusalCode): Reply {
-  // a stranger is not told which sessions there are
-  const told = code === "not_owner" ? "session_not_found" : code;
+  const told = toldOf(code);
   return { status: STATUS[told] ?? 409, body: { code: told } };
 }
 
@@ -306,7 +308,9 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const { messages } = await call.body(z.object({ messages: z.unknown() }).strict());
       const write = eventStream(call);
       const chat = { store: sessions, model: deps.chatModel(call.actor), signal: call.left };
-      for await (const event of streamChat(chat, id, messages, contextOf(call))) await write(event.type, event);
+      for await (const event of streamChat(chat, id, messages, contextOf(call))) {
+        await write(event.type, event.type === "refused" ? { ...event, code: toldOf(event.code) } : event);
+      }
       call.res.end();
       return undefined;
     },

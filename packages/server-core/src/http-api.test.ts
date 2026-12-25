@@ -286,6 +286,16 @@ describe("the way in over HTTP", () => {
     expect(events.at(-1).type).toBe("done");
   });
 
+  it("streams a stranger the same for a session of somebody else and for none", async () => {
+    const { owner, stranger } = await setup();
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const heard = async (id: string) =>
+      (await stranger.call("POST", `/v1/sessions/${id}/chat`, { messages: [{ role: "user", text: "hello" }] })).text();
+    const theirs = await heard("s");
+    expect(theirs).toContain("session_not_found");
+    expect(theirs).toBe(await heard("none"));
+  });
+
   it("tells the owner that something waits for them, and not what", async () => {
     const { owner } = await setup();
     await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
