@@ -152,7 +152,8 @@ docker compose --profile server run --rm server backup restore <이름> /backups
 ### 데이터베이스 비밀번호
 
 기본값은 `dm` 이고 자동으로 만들지 않습니다. 이미 있는 볼륨과 `pnpm runtime` 이 이 값을 쓰기 때문입니다. 여러 사람이
-로그인하는 장비라면 **처음 띄우기 전에** `.env` 에 적습니다. 값은 `openssl rand -hex 24` 로 만듭니다.
+로그인하는 장비라면 **처음 띄우기 전에** `.env` 에 적습니다. 값은 `openssl rand -hex 24` 로 만듭니다. 접속 주소에
+그대로 들어가므로 영문자와 숫자만 씁니다.
 
 ## 이미지 태그와 레지스트리
 

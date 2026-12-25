@@ -23,7 +23,8 @@ services:
     image: ${LIESTRO_IMAGE_PREFIX:-liestro}-runtime:${LIESTRO_VERSION:-dev}
     logging: *logging
     environment:
-      # A password with characters that mean something in an address has to be percent-encoded.
+      # Letters and digits only in the password. It goes into this address and to Postgres as it is, so
+      # percent-encoding it for the one makes it a wrong password for the other.
       DATABASE_URL: postgres://dm:${DM_PG_PASSWORD:-dm}@postgres:5432/digital_matter
       DM_ALLOWED_ORIGINS: ${DM_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       DM_INGEST_TOKEN: ${DM_INGEST_TOKEN:-}
