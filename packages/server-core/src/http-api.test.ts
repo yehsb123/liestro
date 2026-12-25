@@ -8,6 +8,7 @@ import {
   EncryptedSecretBroker,
   InMemorySecretVault,
   MockChatModel,
+  MockCoder,
   MockPlanner,
   SecretValue,
   authenticate,
@@ -21,6 +22,7 @@ import {
   withNotices,
   WebPush,
   type ApiDeps,
+  type CodingView,
   type DeviceKeyRecord,
   type DeviceRecord,
   type DeviceView,
@@ -306,6 +308,36 @@ describe("the way in over HTTP", () => {
     const { body } = await owner.ask("POST", "/v1/sessions/s/agents", { goals: ["회의", "점심"] });
     expect(body).toMatchObject([{ tasks: [{ status: "queued" }] }, { tasks: [{ status: "queued" }] }]);
     expect(new Set(body.map((a: { agentId: string }) => a.agentId)).size).toBe(2);
+  });
+
+  it("has code written for the owner of a session, and shows the runs to nobody else", async () => {
+    const calls: unknown[] = [];
+    const view = { id: "r", status: "planning" } as CodingView;
+    const answer = async (what: string, ...about: unknown[]) => (calls.push([what, ...about]), { ok: true as const, run: view });
+    const coding: ApiDeps["coding"] = {
+      runs: {
+        start: (id, input, { actor }) => answer("start", id, input, actor.id),
+        resume: (id, runId, { actor }) => answer("resume", id, runId, actor.id),
+        cancel: async () => ({ ok: false, code: "wrong_task_status" }),
+        list: async () => [view],
+      },
+      coder: () => new MockCoder(),
+    };
+    const { owner, stranger, kicked } = await setup(undefined, { coding });
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const request = { goal: "Add.", folder: "app" };
+    expect(await owner.ask("POST", "/v1/sessions/s/coding", request)).toEqual({ status: 201, body: view });
+    expect((await owner.ask("POST", "/v1/sessions/s/coding/r/continue", {})).status).toBe(200);
+    expect(calls).toEqual([["start", "s", request, "owner"], ["resume", "s", "r", "owner"]]);
+    expect(kicked).toContain("s");
+    expect(await owner.ask("POST", "/v1/sessions/s/coding/r/cancel", {})).toEqual({ status: 409, body: { code: "wrong_task_status" } });
+    expect((await owner.ask("GET", "/v1/sessions/s/coding")).body).toEqual([view]);
+    expect((await stranger.ask("GET", "/v1/sessions/s/coding")).status).toBe(404);
+
+    const without = (await setup()).owner;
+    await without.ask("POST", "/v1/sessions", { sessionId: "s" });
+    expect((await without.ask("GET", "/v1/sessions/s/coding")).body).toEqual([]);
+    expect((await without.ask("POST", "/v1/sessions/s/coding", request)).body).toEqual({ code: "coding_off" });
   });
 
   it("takes a secret and never gives it back", async () => {

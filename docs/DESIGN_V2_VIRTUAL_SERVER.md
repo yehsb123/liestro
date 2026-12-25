@@ -277,11 +277,9 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 세 칸이 모두 "예"인 항목만 완료입니다. 지금 완료인 항목은 없습니다. 설계는 승인됐고 운영 배포는 보류 중입니다.
 
 - 코드 있음: "일부"는 바깥과 닿는 부분이 계약(인터페이스)만 있다는 뜻입니다.
-- 단위 테스트: "예"는 12월 25일에 통과했다고 보고된 414개에 들어 있다는 뜻입니다. "다시 실행"은 그 뒤에 그 항목의
-  코드나 테스트를 쓰거나 고쳤고 아직 실행하지 않았다는 뜻입니다. 데스크톱 Worker를 넣으면서 여러 항목이 함께 쓰는
-  `bwrap-worker.ts`, `bwrap-sandbox.ts`, `server-process.ts` 도 고쳤으므로 전체를 한 번 다시 실행해야 합니다.
-- 실제 실행: 진짜 Worker, 모델, 폰, 외부 서비스로 한 번 이상 동작했는지입니다. 이 장비의 마지막 bubblewrap 실행
-  기록은 10개 중 9개 실패(12월 24일)이고 Worker가 뜬 기록이 없습니다.
+- 단위 테스트: "예"는 12월 25일에 통과했다고 보고된 424개에 들어 있다는 뜻입니다. "다시 실행"은 그 뒤에 그 항목의
+  코드나 테스트를 쓰거나 고쳤고 아직 실행하지 않았다는 뜻입니다.
+- 실제 실행: 진짜 Worker, 모델, 폰, 외부 서비스로 한 번 이상 동작했는지입니다. 근거는 아래 "실행 증거"에 있습니다.
 
 파일은 모두 `packages/server-core/src` 에 있습니다.
 
@@ -291,15 +289,15 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 장기 기억 파일, 사람·그룹 기억 | 예 | 예 | 아니요 | `memory-tool.ts`. 같은 사람의 세션끼리 기억을 공유 |
 | 파일·문서 생성과 보관 | 예 | 예 | 아니요 | `workspace-tools.ts`. 글 파일만 가능 |
 | 서버 브라우저, 로그인 세션 분리 | 일부 | 예 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠 |
-| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 다시 실행 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `phone-page.ts`. WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음 |
-| 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | 파일 쓰기와 문법 검사까지. 코드 실행은 bubblewrap 격리 테스트가 통과하고 `CLAUDE.md` 규칙 1을 고친 뒤에 가능 |
+| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 다시 실행 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `desktop-setup.ts`, `phone-page.ts`. 서버 연결까지 했고 WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음 |
+| 코딩 에이전트 실행과 검증 | 일부 | 다시 실행 | 아니요 | `coding-runs.ts`. 파일 쓰기, 문법 검사, 고치기 3회까지의 상태 관리. 문법 검사는 JavaScript와 JSON만. 코드 실행은 bubblewrap 격리 테스트가 통과하고 `CLAUDE.md` 규칙 1을 고친 뒤에 가능 |
 | 서브에이전트 병렬 작업 | 예 | 예 | 아니요 | `agents.ts`, `task-pump.ts` |
 | 예약 작업과 알림 | 예 | 예 | 아니요 | `schedules.ts`, `notifications.ts`, `web-push.ts`. 화면을 닫은 동안의 알림은 웹 푸시를 켰을 때만 도착 |
 | 작은 웹앱(Space) 생성 | 일부 | 예 | 아니요 | `space-server.ts`. 스크립트 없는 HTML과 CSS만 |
 | 승인 카드와 감사 기록 | 예 | 예 | 아니요 | `http-api.ts`, `phone-page.ts`. 화면에서 감사 기록을 보고 해시 체인을 확인 |
 | Gmail·GitHub 같은 외부 연결 | 예 | 예 | 아니요 | `connectors.ts`, `bwrap-connector.ts`, `google-sign-in.ts`. bubblewrap에서만 가능 |
-| 전체 내보내기와 전체 삭제 | 예 | 예 | 아니요 | `owner-data.ts`. bubblewrap에서만 가능 |
-| 폰 앱에서 전부 조작 | 일부 | 예 | 아니요 | `phone-page.ts`. 화면 스크립트는 문법만 검사함. 데스크톱 화면 보기는 코드만 있음 |
+| 전체 내보내기와 전체 삭제 | 예 | 다시 실행 | 아니요 | `owner-data.ts`. bubblewrap에서만 가능 |
+| 폰 앱에서 전부 조작 | 일부 | 다시 실행 | 아니요 | `phone-page.ts`. 화면 스크립트는 문법만 검사함. 데스크톱 화면 보기는 코드만 있음 |
 
 ### P0 안전 항목
 
@@ -313,6 +311,26 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 세션별 접속 허용 목록 | 일부 | 예 | 아니요 | `egress-policy.ts`, `egress-proxy.ts`. 브라우저 Worker마다 프록시를 하나씩 띄움. 데스크톱 쪽은 없음 |
 | 연결 기록 | 일부 | 예 | 아니요 | 외부 연결과 브라우저를 기록함. 데스크톱 쪽은 없음 |
 
+### 실행 증거
+
+12월 25일에 저장소에 있는 기록만 보고 정리했습니다. 기록 파일이 없는 것은 "보고만 있음"으로 적습니다.
+
+| 확인한 것 | 결과 | 근거 |
+|---|---|---|
+| 단위 테스트 424개 | 통과했다고 보고만 있음 | 결과 파일이 저장소에 없음. 그 뒤에 쓴 18개는 실행한 적 없음 |
+| bubblewrap 격리 테스트 10개 | 1개 통과, 9개 실패 (12월 24일 11:24 UTC) | `packages/server-core/test-results/bwrap-integration.json` |
+| 통과한 1개 | 샌드박스가 없을 때 작업을 거절하는 경우. Worker는 뜨지 않음 | 같은 파일 |
+| 커널에서 본 Worker의 격리 상태 | 기록 없음 | `packages/server-core/test-results/bwrap-evidence.json` 의 `seen` 이 비어 있음 |
+| 진짜 데스크톱 화면 1개 (`desktop.itest.ts`) | 실행한 적 없음 | 위 결과 파일에 없음 |
+| 서버를 띄워 폰, 모델, Chromium, Gmail, 푸시로 확인 | 실행한 적 없음 | 기록 없음 |
+
+그래서 "실제 실행" 칸을 "예"로 바꿀 수 있는 항목은 아직 하나도 없습니다. 칸을 바꿀 때는 날짜, 명령, 결과 파일이나 화면을 이
+표에 함께 적습니다. 단위 테스트의 결과 파일은 다음 명령으로 남깁니다.
+
+```bash
+pnpm --filter @particle/server-core exec vitest run --reporter=default --reporter=json --outputFile.json=test-results/unit.json
+```
+
 완료까지 남은 일은 다음과 같이 나뉩니다.
 
 | 남은 일 | 항목 |
@@ -321,7 +339,7 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 승인 카드, 예약 작업과 알림 |
 | 격리 테스트 통과 후 실제 계정으로 확인 | 외부 연결, Gmail 로그인 |
 | 실제 폰과 Chromium으로 확인 | 폰 잠금 확인(WebAuthn), 서버 브라우저, 내보내기와 삭제 |
-| 라이브러리 확인과 설치 후 연결 | 데스크톱 화면 공유. 확인할 항목은 [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있음 |
+| 라이브러리 확인과 설치 후 `webrtc-library.ts` 작성 | 데스크톱 화면 공유. 확인할 항목은 [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있음 |
 | 격리 테스트 통과와 `CLAUDE.md` 규칙 1 변경 후 코드 작성 | 코드 실행 |
 
 확인은 아래 순서로 합니다. 앞 단계가 실패하면 뒤 단계의 결과는 근거로 쓰지 않습니다.

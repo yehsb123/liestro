@@ -1,9 +1,10 @@
-import { createSecretKey, randomBytes } from "node:crypto";
+import { createSecretKey, randomBytes, randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  CodingRun,
   DeletionLedgers,
   DeviceKeyRecord,
   DeviceRecord,
@@ -122,6 +123,25 @@ describe("everything of one person", () => {
 
     expect(await world.store.load(his)).toBeDefined();
     expect(JSON.stringify(await lines(places, "ben"))).toContain("file of ben");
+  });
+
+  it("holds the coding runs too, which are exported and erased with the rest", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "liestro-owner-"));
+    roots.push(folder);
+    const coding = new JsonFiles<CodingRun>(folder, CodingRun);
+    const { places, person, world } = await setup({ coding });
+    const at = world.clock();
+    for (const ownerId of ["ann", "ben"]) {
+      await coding.put(ownerId, {
+        id: randomUUID(), sessionId: await person(ownerId), ownerId, goal: `goal of ${ownerId}`, folder: "app",
+        status: "done", round: 1, files: [], writes: [], broken: [], createdAt: at, updatedAt: at,
+      });
+    }
+    const text = JSON.stringify(await lines(places, "ann"));
+    expect(text).toContain("goal of ann");
+    expect(text).not.toContain("goal of ben");
+    expect(await new OwnerErasure(places).start("ann", "phone")).toBe(true);
+    expect((await coding.list()).map((r) => r.ownerId)).toEqual(["ben"]);
   });
 
   it("removes nothing while a task is still running, and goes on later", async () => {

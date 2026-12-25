@@ -6,6 +6,7 @@ import { AutonomyLevel, Identifier, type RiskLevel } from "@particle/contracts";
 import { riskOf, type ServerAction } from "./actions";
 import { runAgents, type Planner } from "./agents";
 import { streamChat, type ChatModel } from "./chat-stream";
+import type { Coder, CodingResult, CodingRuns } from "./coding-runs";
 import type { RefusalCode } from "./commands";
 import { approvalFor } from "./approval";
 import { verifyAuditChain } from "./audit-chain";
@@ -93,6 +94,8 @@ export type ApiDeps = {
   /** both are made for one person, because the key they are asked with belongs to that person */
   chatModel: (owner: Actor) => ChatModel;
   planner: (owner: Actor) => Planner;
+  /** without it nobody is offered to have code written */
+  coding?: { runs: Pick<CodingRuns, "start" | "resume" | "cancel" | "list">; coder: (owner: Actor) => Coder };
   schedules: ScheduleStore;
   secrets: SecretBroker;
   sharing: DesktopSharing;
@@ -166,6 +169,7 @@ function refusal(code: RefusalCode): Reply {
 }
 
 const DATA_OFF: Reply = { status: 409, body: { code: "data_off" } };
+const CODING_OFF: Reply = { status: 409, body: { code: "coding_off" } };
 const GOOGLE_OFF: Reply = { status: 409, body: { code: "google_off" } };
 
 class BadRequest extends Error {
@@ -272,6 +276,11 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     if (!(await present(call.actor, assertion, digest))) return refuse("presence_required");
     return send(call, sessionId, { type: "approval.approve", taskId, digest });
   };
+  const codingAnswer = (id: string, result: CodingResult, status = 200): Reply => {
+    if (!result.ok) return refusal(result.code);
+    kick(id);
+    return { status, body: result.run };
+  };
   const simple = (type: string): Handler => (call, id) => send(call, id, { type });
 
   const routes: Record<string, Handler> = {
@@ -348,6 +357,22 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       kick(id);
       return ok(result.agents);
     },
+
+    "GET /v1/sessions/:a/coding": (call, id) => withOwned(call, id, async () => ok((await deps.coding?.runs.list(id)) ?? [])),
+    /** Answers before the code is there: a phone may be put away while a model writes. */
+    "POST /v1/sessions/:a/coding": async (call, id) => {
+      const input = await call.body(z.unknown());
+      if (!deps.coding) return CODING_OFF;
+      const { runs, coder } = deps.coding;
+      return codingAnswer(id, await runs.start(id, input, contextOf(call), coder(call.actor)), 201);
+    },
+    "POST /v1/sessions/:a/coding/:b/continue": async (call, id, runId) => {
+      if (!deps.coding) return CODING_OFF;
+      const { runs, coder } = deps.coding;
+      return codingAnswer(id, await runs.resume(id, runId, contextOf(call), coder(call.actor)));
+    },
+    "POST /v1/sessions/:a/coding/:b/cancel": async (call, id, runId) =>
+      deps.coding ? codingAnswer(id, await deps.coding.runs.cancel(id, runId, contextOf(call))) : CODING_OFF,
 
     "GET /v1/schedules": async ({ actor }) => ok((await schedules.list()).filter((s) => s.ownerId === actor.id)),
     "POST /v1/sessions/:a/schedules": async (call, id) => {

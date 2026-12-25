@@ -2,6 +2,24 @@
 
 Updated at the end of each phase.
 
+## Coding runs, and the place for a WebRTC library (2026-12-25): see ADR 0020
+
+**Verified 2026-12-25 evening (KST) by 입빈, after the writing session could not run them:**
+typecheck passed for both `@particle/server-core` and `@particle/persistence`;
+`@particle/server-core` tests **442 passed** (424 before + 18 new, no regression);
+`@particle/persistence` tests **32 passed, 3 skipped**.
+The bubblewrap integration suite still fails on this machine: **13 failed, 1 passed**, all from
+`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` (user namespaces restricted;
+`deploy/apparmor-bwrap` needs root). So isolation is still unconfirmed and `code.run` stays closed.
+Not yet pushed to the liestro repo at the time of this note.
+
+- Written in `@particle/server-core`: `coding-runs.ts` with 13 tests and `desktop-setup.ts` with 3. One case each
+  was added to `http-api.test.ts` and `owner-data.test.ts`. No earlier test was changed.
+- Changed in code that was there: `ModelPlanner` shares `askForJson` with the coder, the API and the phone's page
+  have coding runs, export and erasure cover them, and `server-main.ts` puts both parts together.
+- Not there: the WebRTC library, so **no desktop can be watched yet**, and running code.
+- What was really run, and what is only reported, is listed in `docs/DESIGN_V2_VIRTUAL_SERVER.md`.
+
 ## A worker with a screen (2026-12-25): see ADR 0019
 
 **Not verified, so not done.** The session that wrote this was not allowed to run pnpm, the TypeScript

@@ -60,6 +60,10 @@ export function phonePage(nonce: string, files: StaticFiles): string {
     <form id="ask"><textarea name="text" required aria-label="메시지"></textarea>
     <div class="row"><button name="do" value="chat">보내기</button><button name="do" value="agent">에이전트에게 맡기기</button></div>
     <small>에이전트에게 맡길 때 한 줄에 하나씩 적으면 여러 에이전트가 나눠서 합니다.</small></form></section>
+  <section><h2>코딩</h2><div id="codings"></div>
+    <form id="coding"><label>만들 것 <textarea name="goal" required></textarea></label>
+    <label>작업 폴더 <input name="folder" required value="app" autocomplete="off"></label><button>코드 쓰게 하기</button></form>
+    <small>파일을 쓰고 문법만 검사합니다. 코드를 실행하지 않으므로 동작하는지는 직접 확인해야 합니다.</small></section>
   <section><h2>작업</h2><div id="tasks"></div></section>
   <section><h2>데스크톱 화면</h2>
     <div class="row"><button id="watch">보기</button><button id="steer">직접 조작</button><button id="leave" hidden>닫기</button></div>
@@ -142,13 +146,20 @@ const WHY = { unauthenticated: "기기를 다시 등록하세요.", identity_exp
   session_stopped: "종료된 세션입니다.", session_not_ready: "세션이 멈춰 있습니다. 다시 시작한 뒤 시도하세요.", invalid_command: "입력한 내용을 확인하세요.",
   pairing_refused: "등록 코드가 틀렸거나 시간이 지났습니다.", presence_required: "본인 확인이 되지 않아 거절했습니다. 이 서버에 본인 확인이 준비돼 있는지 확인하세요.",
   approval_mismatch: "요청 내용이 화면과 달라졌습니다. 새로 고친 뒤 다시 확인하세요.", approval_not_pending: "이미 처리된 요청입니다.",
-  resource_busy: "브라우저나 데스크톱을 다른 작업이 쓰고 있습니다. 잠시 뒤 다시 시도하세요.",
+  coding_off: "이 서버에서는 코딩 에이전트를 쓸 수 없습니다.",
+  resource_busy: "브라우저, 데스크톱, 폴더 중 하나를 다른 작업이 쓰고 있습니다. 잠시 뒤 다시 시도하세요.",
   key_refused: "화면 잠금을 등록하지 못했습니다. 기기를 추가한 지 10분이 지났으면 기기를 끊고 다시 추가하세요.",
   data_off: "이 서버에서는 전체 내보내기와 삭제를 쓸 수 없습니다.", google_off: "이 서버에는 Gmail 로그인이 설정돼 있지 않습니다.",
   sign_in_refused: "Gmail 로그인이 끝나지 않았습니다. 요청한 권한을 모두 허용했는지 확인하고 다시 시도하세요." };
 const KIND = { "session.created": "세션 만듦", "session.status_changed": "세션 상태 바뀜", "session.autonomy_changed": "자율 단계 바뀜",
   "session.hosts_changed": "접속 허용 목록 바뀜", "task.submitted": "작업 요청", "task.status_changed": "작업 상태 바뀜", "task.lost": "작업 결과를 알 수 없음",
   "approval.requested": "승인 요청", "approval.status_changed": "승인 상태 바뀜", "access.revoked": "접근 권한 거둠", "desktop.share": "데스크톱 공유", "command.refused": "거절한 명령" };
+const CODING = { planning: "코드를 쓰는 중", writing: "파일 저장 중", checking: "문법 검사 중", waiting: "확인 필요", done: "끝남", stopped: "멈춤" };
+const CODING_WHY = { no_answer: "모델이 답하지 않았습니다.", unreadable_answer: "모델의 답을 파일로 읽을 수 없었습니다.", interrupted: "코드를 쓰던 중에 끊겼습니다.",
+  broken_files: "문법이 틀린 파일이 있습니다.", too_many_rounds: "여러 번 고쳤지만 문법이 틀린 파일이 남았습니다.",
+  not_allowed: "거절됐거나 승인 시간이 지났거나 허용되지 않은 작업이 있습니다.", task_failed: "실패한 작업이 있습니다.",
+  outcome_unknown: "결과를 알 수 없는 작업이 있습니다.", unreadable_check: "검사 결과를 읽을 수 없어 통과로 보지 않았습니다.",
+  session_stopped: "세션이 종료됐습니다.", cancelled: "취소했습니다." };
 const WHO = { user: "사람", agent: "에이전트", system: "서버" };
 const OUTCOME = { allowed: "허용함", malformed: "주소 오류", port: "막은 포트", private: "사설 주소", not_allowed: "허용 안 됨", unresolved: "주소를 찾지 못함" };
 
@@ -254,6 +265,19 @@ function draw(view) {
   if (!view.tasks.length) $("tasks").textContent = "아직 작업이 없습니다.";
 }
 
+const line = (text) => el("p", { textContent: text });
+function codingCard(r) {
+  const move = (what) => async () => { await api("POST", here("/coding/" + r.id + "/" + what), {}); await refresh(); };
+  const row = el("div", { className: "row" });
+  if (r.canContinue) row.append(button(r.reason === "broken_files" ? "고치게 하기" : "다시 시키기", move("continue")));
+  if (r.canCancel) row.append(button("취소", move("cancel")));
+  return el("div", { className: "card" }, el("strong", { textContent: CODING[r.status] + " · " + r.goal }),
+    line("폴더 " + r.folder + " · " + r.round + "번째 시도"), ...(r.reason ? [line(CODING_WHY[r.reason])] : []),
+    ...(r.files.length ? [line("파일: " + r.files.join(", "))] : []), ...(r.broken.length ? [line("문법이 틀린 파일: " + r.broken.join(", "))] : []),
+    ...(r.unchecked.length ? [line("검사하지 못하는 파일: " + r.unchecked.join(", "))] : []),
+    ...(r.status === "done" ? [line("코드는 실행해 보지 않았습니다.")] : []), row);
+}
+
 async function refresh() {
   const sessions = await api("GET", "/v1/sessions");
   if (!sessions.some((s) => s.id === current)) current = (sessions.find((s) => s.status !== "stopped") || sessions[0] || { id: "" }).id;
@@ -262,10 +286,11 @@ async function refresh() {
   $("app").hidden = !current;
   if (desk && desk.path !== here("/desktop")) await leaveDesk();
   if (!current) return say("새 세션을 만들면 시작할 수 있습니다.");
-  const [view, spaces, schedules, secrets, devices, egress, connections] = await Promise.all([
+  const [view, spaces, schedules, secrets, devices, egress, connections, codings] = await Promise.all([
     api("GET", here()), api("GET", here("/spaces")), api("GET", "/v1/schedules"), api("GET", "/v1/secrets"),
-    api("GET", "/v1/devices"), api("GET", here("/egress")), api("GET", "/v1/connections")]);
+    api("GET", "/v1/devices"), api("GET", here("/egress")), api("GET", "/v1/connections"), api("GET", here("/coding"))]);
   draw(view);
+  $("codings").replaceChildren(...codings.map(codingCard));
   const { available, connected } = connections.gmail;
   $("gmail").textContent = connected ? "연결돼 있습니다. 끊으려면 아래 자격증명에서 gmail을 삭제하세요." : available ? "연결돼 있지 않습니다." : "이 서버에는 Gmail 로그인이 설정돼 있지 않습니다.";
   $("signin").hidden = !available;
@@ -330,6 +355,15 @@ $("direct").onsubmit = (event) => {
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (time) await api("POST", here("/schedules"), { when: { type: "daily", time, timeZone }, action: data, reasonSummary: "매일 " + time + " 예약" });
     else await api("POST", here("/tasks"), { action: data });
+    await refresh();
+  });
+};
+$("coding").onsubmit = (event) => {
+  event.preventDefault();
+  const form = event.target, { goal, folder } = Object.fromEntries(new FormData(form));
+  run(async () => {
+    await api("POST", here("/coding"), { goal, folder });
+    form.reset();
     await refresh();
   });
 };
