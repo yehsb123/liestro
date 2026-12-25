@@ -39,17 +39,11 @@ Known and not fixed:
   the runtime.
 ## Device locks, Chromium workers, Gmail's sign-in, export and erasure (2026-12-25): see ADR 0017
 
-**Not verified, so not done.** The session that wrote this was not allowed to run pnpm. The 367 tests
-reported to pass before it have not been run again, and neither the new ones nor the typecheck have been
-run at all. No Chromium, phone, Google account or bubblewrap worker has been tried.
-
-```bash
-pnpm --filter @particle/server-core typecheck
-pnpm --filter @particle/persistence typecheck
-pnpm --filter @particle/server-core test
-pnpm --filter @particle/persistence test
-pnpm test:integration:bwrap   # then a server with LIESTRO_CHROMIUM, which tries a browser as it starts
-```
+Written without running anything, and run since: the typecheck, 423 tests of `server-core` and 33 of
+`persistence` in a Linux container, and 13 isolation tests with real workers. Tried on a server in Docker, from
+desktop Chrome with a virtual authenticator: the lock, the audit trail and its check, export and erasure, after
+which no session and no audit record was left in Postgres. Not tried: a real phone, a Chromium worker, a
+Google account. A server with `LIESTRO_CHROMIUM` tries a browser as it starts.
 
 - Written in `@particle/server-core`: `webauthn.ts`, `cdp-browser.ts`, `bwrap-browser.ts`,
   `google-sign-in.ts` and `owner-data.ts`. The phone's page registers a lock, signs in to Gmail, shows and
