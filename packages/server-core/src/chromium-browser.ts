@@ -52,9 +52,10 @@ export interface BrowserPlaces {
 }
 
 /**
- * The browser plugin for Chromium. Every task gets a browser of its own, so the page is opened again
- * for each and nothing typed for one task is still there for the next. Cookies are kept, because the
- * session's own volume holds the profile.
+ * The browser plugin for Chromium, made anew for each task. Where the browser is kept between tasks,
+ * the page is still as the last one left it. In a new browser the session's last page is opened again:
+ * what was typed is gone then, and so is a sign-in the site made for one visit only. Other cookies are
+ * in the profile, which the session's own volume holds.
  *
  * An element's id is made from what the element is. The same id is found again only while there is
  * the same element on the same page; otherwise the answer is `element_changed` and nothing is done.
@@ -200,6 +201,8 @@ export interface BrowserLauncher {
   launch(input: { sessionId: string; workerId: string; spec: WorkerSpec }): Promise<{
     page: DriverPage;
     observed: unknown;
+    /** Reads it back once more, or rejects. Without this the browser is good for one task. */
+    inspect?(): Promise<unknown>;
     /** Resolves only when nothing of the worker is running any more. May be called more than once. */
     close(): Promise<void>;
   }>;
@@ -236,8 +239,8 @@ export class ChromiumHost implements BrowserHost {
     const spec = workerSpec({ profile: "browser", image, sessionId });
     const workerId = this.deps.nextWorkerId?.() ?? `c-${randomUUID()}`;
     const launched = await launcher.launch({ sessionId, workerId, spec });
-    try {
-      if (canonicalJson(launched.observed ?? null) !== canonicalJson(spec)) {
+    const handOut = async (observed: unknown): Promise<OpenBrowser> => {
+      if (canonicalJson(observed ?? null) !== canonicalJson(spec)) {
         throw new SandboxUnavailable("the browser is not isolated");
       }
       const plugin = new ChromiumPlugin(sessionId, launched.page, this.places, saveOutput);
@@ -245,7 +248,20 @@ export class ChromiumHost implements BrowserHost {
       const expiresAt = new Date(Date.parse(observedAt) + MAX_ISOLATION_PROOF_TTL_MS).toISOString();
       const report = { workerId, sessionId, tool: plugin.manifest.name, spec, observedAt, expiresAt };
       const identity = await identityFor(workerId, sessionId);
-      return { plugin, worker: { authority, identity, isolation: signIsolation(report, isolationKey) }, close: () => launched.close() };
+      const { inspect } = launched;
+      const renew = inspect && (async () => {
+        await checkProxy?.(sessionId);
+        return handOut(await inspect());
+      });
+      return {
+        plugin,
+        worker: { authority, identity, isolation: signIsolation(report, isolationKey) },
+        close: () => launched.close(),
+        ...(renew ? { renew } : {}),
+      };
+    };
+    try {
+      return await handOut(launched.observed);
     } catch (error) {
       await launched.close();
       throw error;

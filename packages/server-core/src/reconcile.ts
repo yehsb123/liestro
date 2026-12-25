@@ -50,8 +50,10 @@ export async function reconcile(deps: {
    * may still be waiting for its task, for as long as its isolation proof is good.
    */
   graceMs?: number;
+  /** Workers that wait for their next task without a claim. Whoever keeps them ends them. */
+  kept?: () => readonly string[];
 }): Promise<ReconcileReport> {
-  const { sessions, ledger, containers, system, clock, graceMs = MAX_ISOLATION_PROOF_TTL_MS } = deps;
+  const { sessions, ledger, containers, system, clock, graceMs = MAX_ISOLATION_PROOF_TTL_MS, kept } = deps;
   const report: ReconcileReport = { unknown: [], notStarted: [], orphans: [], failures: [] };
   const attempt = async (what: string, step: () => Promise<void>): Promise<void> => {
     try {
@@ -115,7 +117,7 @@ export async function reconcile(deps: {
   await attempt("containers", async () => {
     // listed before the claims are read, so a claim made in between is seen
     const found = await containers.list();
-    const busy = new Set(await ledger.busyWorkers());
+    const busy = new Set([...(await ledger.busyWorkers()), ...(kept?.() ?? [])]);
     for (const { workerId, createdAt } of found) {
       if (busy.has(workerId) || Date.parse(clock()) - createdAt < graceMs) continue;
       await attempt(`container of ${workerId}`, async () => {

@@ -289,16 +289,16 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 채팅 스트리밍, 첫 토큰 1초 이내 | 예 | 예 | 아니요 | `chat-stream.ts`, `chat-models.ts`. 시간은 재지 않음 |
 | 장기 기억 파일, 사람·그룹 기억 | 예 | 예 | 아니요 | `memory-tool.ts`. 같은 사람의 세션끼리 기억을 공유 |
 | 파일·문서 생성과 보관 | 예 | 예 | 아니요 | `workspace-tools.ts`. 글 파일만 가능 |
-| 서버 브라우저, 로그인 세션 분리 | 일부 | 다시 실행 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`. bubblewrap에서만 가능. 작업마다 브라우저를 새로 띄워 여러 작업에 걸친 로그인은 안 됨 |
-| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 다시 실행 | 아니요 | `desktop-share.ts`, `desktop-network.ts`. 화면과 WebRTC 연결은 계약만 있음 |
-| 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | 파일 쓰기와 문법 검사까지. 코드 실행은 `CLAUDE.md` 규칙 1을 고친 뒤에 가능 |
+| 서버 브라우저, 로그인 세션 분리 | 일부 | 다시 실행 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠 |
+| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 다시 실행 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `phone-page.ts`. 화면을 만드는 Worker와 WebRTC 라이브러리가 없어 아직 연결되지 않음 |
+| 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | 파일 쓰기와 문법 검사까지. 코드 실행은 bubblewrap 격리 테스트가 통과하고 `CLAUDE.md` 규칙 1을 고친 뒤에 가능 |
 | 서브에이전트 병렬 작업 | 예 | 다시 실행 | 아니요 | `agents.ts`, `task-pump.ts` |
 | 예약 작업과 알림 | 예 | 예 | 아니요 | `schedules.ts`, `notifications.ts`, `web-push.ts`. 화면을 닫은 동안의 알림은 웹 푸시를 켰을 때만 도착 |
 | 작은 웹앱(Space) 생성 | 일부 | 예 | 아니요 | `space-server.ts`. 스크립트 없는 HTML과 CSS만 |
 | 승인 카드와 감사 기록 | 예 | 다시 실행 | 아니요 | `http-api.ts`, `phone-page.ts`. 화면에서 감사 기록을 보고 해시 체인을 확인 |
 | Gmail·GitHub 같은 외부 연결 | 예 | 다시 실행 | 아니요 | `connectors.ts`, `bwrap-connector.ts`, `google-sign-in.ts`. bubblewrap에서만 가능 |
 | 전체 내보내기와 전체 삭제 | 예 | 다시 실행 | 아니요 | `owner-data.ts`. bubblewrap에서만 가능 |
-| 폰 앱에서 전부 조작 | 일부 | 다시 실행 | 아니요 | `phone-page.ts`. 화면 스크립트는 문법만 검사함. 데스크톱 화면 보기는 없음 |
+| 폰 앱에서 전부 조작 | 일부 | 다시 실행 | 아니요 | `phone-page.ts`. 화면 스크립트는 문법만 검사함. 데스크톱 화면 보기는 코드만 있음 |
 
 ### P0 안전 항목
 
@@ -320,4 +320,4 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 승인 카드, 예약 작업과 알림 |
 | 격리 테스트 통과 후 실제 계정으로 확인 | 외부 연결, Gmail 로그인 |
 | 실제 폰과 Chromium으로 확인 | 폰 잠금 확인(WebAuthn), 서버 브라우저, 내보내기와 삭제 |
-| 코드 작성 | 여러 작업에 걸쳐 살아 있는 브라우저, 가상 데스크톱과 폰의 데스크톱 화면, 코드 실행 |
+| 코드 작성 | 화면이 있는 데스크톱 Worker와 WebRTC 라이브러리 연결, 코드 실행 |

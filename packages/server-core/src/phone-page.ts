@@ -61,6 +61,12 @@ export function phonePage(nonce: string, files: StaticFiles): string {
     <div class="row"><button name="do" value="chat">보내기</button><button name="do" value="agent">에이전트에게 맡기기</button></div>
     <small>에이전트에게 맡길 때 한 줄에 하나씩 적으면 여러 에이전트가 나눠서 합니다.</small></form></section>
   <section><h2>작업</h2><div id="tasks"></div></section>
+  <section><h2>데스크톱 화면</h2>
+    <div class="row"><button id="watch">보기</button><button id="steer">직접 조작</button><button id="leave" hidden>닫기</button></div>
+    <video id="screen" hidden autoplay playsinline muted tabindex="0" aria-label="가상 데스크톱 화면"></video>
+    <form id="typing" hidden><label>보낼 글 <input name="text" autocomplete="off"></label>
+    <div class="row"><button>보내기</button><button type="button" value="Enter">Enter</button><button type="button" value="Backspace">지우기</button><button type="button" value="Tab">Tab</button><button type="button" value="Escape">Esc</button></div></form>
+    <small>직접 조작하는 동안에는 에이전트가 데스크톱을 쓰지 않고 기다립니다.</small></section>
   <section><h2>Space</h2><div id="spaces"></div></section>
   <section><h2>예약</h2><div id="schedules"></div>
     <form id="direct"><label>작업 데이터(JSON) <textarea name="action" required>{"kind":"memory.search","query":""}</textarea></label>
@@ -96,6 +102,7 @@ textarea, form input:not([type=time]) { width: 100%; } textarea { min-height: 5r
 .card { border: 1px solid #8886; border-radius: .5rem; padding: .75rem; margin: .5rem 0; overflow-wrap: anywhere; }
 .card pre, dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto; }
 .risky { color: #b3261e; } .mine { text-align: right; } small { opacity: .75; } dialog { max-width: 90vw; }
+video { width: 100%; margin: .5rem 0; background: #000; border-radius: .5rem; } .steered { touch-action: none; cursor: crosshair; }
 @media (prefers-color-scheme: dark) { .risky { color: #ffb4ab; } }
 `;
 
@@ -125,7 +132,7 @@ const SCRIPT = `
 "use strict";
 const $ = (id) => document.getElementById(id);
 const KEY = "liestro.credential", DEVICE = "liestro.device";
-let current = "", talk = [], reading, pushKey, lock = null;
+let current = "", talk = [], reading, pushKey, lock = null, desk = null;
 const say = (text) => { $("message").textContent = text; };
 const RISK = { read: "읽기", safe_write: "저장", external_effect: "외부에 영향", destructive: "되돌릴 수 없음" };
 const STATE = { awaiting_approval: "승인 대기", queued: "대기 중", running: "실행 중", succeeded: "완료", failed: "실패", cancelled: "취소함",
@@ -253,6 +260,7 @@ async function refresh() {
   $("sessions").replaceChildren(...sessions.map((s) =>
     new Option(s.id.slice(0, 8) + " · " + STATE[s.status] + (s.waiting ? " · 승인 " + s.waiting : ""), s.id, false, s.id === current)));
   $("app").hidden = !current;
+  if (desk && desk.path !== here("/desktop")) await leaveDesk();
   if (!current) return say("새 세션을 만들면 시작할 수 있습니다.");
   const [view, spaces, schedules, secrets, devices, egress, connections] = await Promise.all([
     api("GET", here()), api("GET", here("/spaces")), api("GET", "/v1/schedules"), api("GET", "/v1/secrets"),
@@ -342,6 +350,129 @@ $("hosts").onsubmit = (event) => {
 };
 $("sessions").onchange = (event) => { current = event.target.value; talk = []; $("chat").replaceChildren(); $("records").replaceChildren(); run(refresh); };
 $("signin").onclick = () => run(async () => { location.href = (await api("POST", "/v1/connections/gmail", {})).url; });
+
+/** The picture comes straight from the desktop, and input goes back on a channel of the same connection. */
+async function openDesk(steering) {
+  await leaveDesk();
+  const path = here("/desktop");
+  const { iceServers } = await api("GET", path + "/ice");
+  const peer = new RTCPeerConnection({ iceServers });
+  const mine = desk = { path, peer, channel: null, shared: false, held: new Map() };
+  const early = [];
+  // one the server does not take is left out; the others may still do
+  const tell = (candidate) => api("POST", path + "/candidates", candidate).catch(() => undefined);
+  peer.onicecandidate = ({ candidate }) => {
+    if (!candidate) return;
+    const found = { candidate: candidate.candidate, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex };
+    if (mine.shared) tell(found); else early.push(found);
+  };
+  peer.ontrack = ({ track }) => { if (desk === mine) $("screen").srcObject = new MediaStream([track]); };
+  peer.onconnectionstatechange = () => {
+    if (peer.connectionState !== "failed" || desk !== mine) return;
+    run(async () => { await leaveDesk(); throw new Error("데스크톱과 연결이 끊겼습니다. 다시 열어 보세요."); });
+  };
+  peer.addTransceiver("video", { direction: "recvonly" });
+  if (steering) mine.channel = peer.createDataChannel("input");
+  try {
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    const { sdp } = await api("POST", path, { sdp: offer.sdp, input: steering });
+    mine.shared = true;
+    // it was closed while the server was still opening it
+    if (desk !== mine) return void await api("DELETE", path);
+    await peer.setRemoteDescription({ type: "answer", sdp });
+  } catch (error) {
+    if (desk === mine) await leaveDesk();
+    throw error;
+  }
+  early.forEach(tell);
+  $("screen").hidden = $("leave").hidden = false;
+  $("typing").hidden = !steering;
+  $("screen").classList.toggle("steered", steering);
+}
+async function leaveDesk() {
+  const mine = desk;
+  if (!mine) return;
+  desk = null;
+  mine.peer.close();
+  $("screen").srcObject = null;
+  $("screen").hidden = $("leave").hidden = $("typing").hidden = true;
+  if (mine.shared) await api("DELETE", mine.path).catch(() => undefined);
+}
+for (const [id, steering] of [["watch", false], ["steer", true]]) {
+  $(id).onclick = () => run(async () => {
+    $("watch").disabled = $("steer").disabled = true;
+    try { await openDesk(steering); } finally { $("watch").disabled = $("steer").disabled = false; }
+  });
+}
+$("leave").onclick = () => run(leaveDesk);
+
+const steered = () => Boolean(desk && desk.channel && desk.channel.readyState === "open");
+const send = (event) => { if (steered()) desk.channel.send(JSON.stringify(event)); };
+/** What is held down is noted by its button, or by the place of its key, with how to let go of it. */
+function press(id, event) { desk.held.set(id, event); send({ ...event, down: true }); }
+function letGo(id, at) {
+  const event = desk && desk.held.get(id);
+  if (!event) return;
+  desk.held.delete(id);
+  send({ ...event, ...at, down: false });
+}
+const letGoOfAll = () => { if (desk) for (const id of [...desk.held.keys()]) letGo(id); };
+const BUTTONS = ["left", "middle", "right"];
+const spot = (event) => {
+  const box = $("screen").getBoundingClientRect(), part = (value) => Math.min(1, Math.max(0, value));
+  return { x: part((event.clientX - box.left) / box.width), y: part((event.clientY - box.top) / box.height) };
+};
+let moved = null, moving = false;
+$("screen").onpointermove = (event) => {
+  if (!steered()) return;
+  moved = spot(event);
+  if (moving) return;
+  moving = true;
+  // no more often than the page is drawn
+  requestAnimationFrame(() => { moving = false; if (moved) send({ type: "move", ...moved }); moved = null; });
+};
+$("screen").onpointerdown = (event) => {
+  const button = BUTTONS[event.button];
+  if (!steered() || !button) return;
+  event.preventDefault();
+  $("screen").focus();
+  $("screen").setPointerCapture(event.pointerId);
+  moved = null;
+  press(button, { type: "button", button, ...spot(event) });
+};
+$("screen").onpointerup = (event) => { moved = null; letGo(BUTTONS[event.button], spot(event)); };
+$("screen").onpointercancel = $("screen").onblur = letGoOfAll;
+$("screen").oncontextmenu = (event) => { if (steered()) event.preventDefault(); };
+$("screen").onwheel = (event) => {
+  if (!steered()) return;
+  event.preventDefault();
+  const step = event.deltaMode ? 16 : 1, far = (value) => Math.min(2000, Math.max(-2000, value * step));
+  send({ type: "wheel", dx: far(event.deltaX), dy: far(event.deltaY) });
+};
+$("screen").onkeydown = (event) => {
+  // Shift and Tab stay the way out for somebody without a mouse
+  if (!steered() || event.isComposing || (event.key === "Tab" && event.shiftKey)) return;
+  if (["Unidentified", "Dead", "Process"].includes(event.key)) return;
+  event.preventDefault();
+  press(event.code || event.key, { type: "key", key: event.key });
+};
+$("screen").onkeyup = (event) => letGo(event.code || event.key);
+const tap = (key) => { send({ type: "key", key, down: true }); send({ type: "key", key, down: false }); };
+for (const key of $("typing").querySelectorAll("button[value]")) key.onclick = () => tap(key.value);
+$("typing").onsubmit = (event) => {
+  event.preventDefault();
+  const form = event.target, letters = Array.from(form.text.value);
+  form.reset();
+  run(async () => {
+    // the server takes 200 events a second and drops the rest
+    while (letters.length) {
+      if (!steered()) throw new Error("데스크톱과 연결이 끊겨 글을 끝까지 보내지 못했습니다.");
+      letters.splice(0, 40).forEach(tap);
+      if (letters.length) await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+  });
+};
 
 /** The newest records first, a hundred at a time. */
 $("audit").onclick = () => run(async () => {

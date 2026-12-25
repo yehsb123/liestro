@@ -20,6 +20,7 @@ import {
   FileSecretVault,
   GoogleSignIn,
   JsonFiles,
+  KeptBrowsers,
   MockPlanner,
   ModelPlanner,
   OutputFiles,
@@ -62,6 +63,7 @@ import {
   withNotices,
   withPush,
   type Actor,
+  type BrowserHost,
   type IdentityClaims,
   type OwnerPlaces,
   type RunningTask,
@@ -205,6 +207,7 @@ async function main(): Promise<void> {
   if (!address) say("approvals are refused: a device's lock needs LIESTRO_PUBLIC_URL to be https with a name, or localhost");
   const googleClient = readGoogle();
   const chromium = given("LIESTRO_CHROMIUM");
+  const keepMinutes = envNumber(process.env.LIESTRO_BROWSER_KEEP_MINUTES, 10, "LIESTRO_BROWSER_KEEP_MINUTES", 0, 60);
 
   const { sql } = connect(databaseUrl);
   /** what has to be ended again, the last one first */
@@ -296,11 +299,11 @@ async function main(): Promise<void> {
         return false;
       },
     );
-    const browserHost = async (path: string): Promise<ChromiumHost | undefined> => {
+    const browserHost = async (path: string): Promise<BrowserHost | undefined> => {
       try {
         const workers = new BwrapBrowserWorkers({ host: bubblewrap, chromium: path, sessions, log: egress });
         await workers.check();
-        return new ChromiumHost({
+        const host = new ChromiumHost({
           launcher: createBrowserLauncher({ workers }),
           image: await bubblewrap.image(),
           // the form `bubblewrap` finds and ends again when this server is gone
@@ -311,6 +314,7 @@ async function main(): Promise<void> {
           clock,
           saveOutput: async (text, sessionId) => (text === "" ? undefined : outputsOf(sessionId).save(text)),
         });
+        return keepMinutes > 0 ? new KeptBrowsers({ browsers: host, sessions, idleMs: keepMinutes * 60_000 }) : host;
       } catch (error) {
         say(`browser tasks are refused: ${reasonOf(error)}`);
         return undefined;

@@ -132,7 +132,7 @@ export function createBrowserLauncher(deps: { workers: BrowserWorkers; startMs?:
         const drop = (tab: DriverTab) => void tab.close().catch(() => undefined);
         for (const tab of restored) drop(tab);
         context.on("page", drop);
-        return { page, observed: await inspect(), close };
+        return { page, observed: await inspect(), inspect, close };
       } catch (error) {
         await close().catch(() => undefined);
         throw error;

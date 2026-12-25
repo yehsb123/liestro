@@ -2,6 +2,29 @@
 
 Updated at the end of each phase.
 
+## Browsers kept between tasks, and the WebRTC end of a desktop (2026-12-25): see ADR 0018
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm, bubblewrap or the
+GPT command line. 398 tests were reported to pass before it. They have not been run again on these changes,
+and neither the new ones nor the typecheck have been run at all. GPT has not reviewed this.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+pnpm --filter @particle/event-bus test   # reads .env.example, which has a new comment
+pnpm test:integration:bwrap              # decides whether code.run may be opened
+```
+
+- Written in `@particle/server-core`: `kept-browsers.ts` and `desktop-peer.ts`, each with a test file. The
+  phone's page can show and steer a desktop. `server-main.ts` reads `LIESTRO_BROWSER_KEEP_MINUTES`.
+- Changed in code that was there: `runInBrowser` gives a browser back when it can be kept, `reconcile` leaves
+  kept workers alone, and `settled` and `stop` end them. No earlier test was changed.
+- Not there: a worker with a screen and a WebRTC library, so no desktop can be watched yet.
+- **`code.run` was not connected.** No bubblewrap worker is known to have run on this machine, and rule 1 of
+  `CLAUDE.md` would have to be changed first.
+
 ## Device locks, Chromium workers, Gmail's sign-in, export and erasure (2026-12-25): see ADR 0017
 
 **Not verified, so not done.** The session that wrote this was not allowed to run pnpm. The 367 tests
