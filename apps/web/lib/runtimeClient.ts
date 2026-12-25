@@ -422,8 +422,10 @@ export class RuntimeClient {
     const path = `/api/sessions/${segment(this.sessionId)}/approvals`;
     const res = await answered(await fetch(`${this.httpBase}${path}`, { headers: auth() }), path);
     const body: unknown = await res.json().catch(() => null);
-    // the runtime keeps the decided ones in the same list
-    return parseApprovals(isRecord(body) ? body.approvals : null).filter((a) => a.status === "pending");
+    if (!isRecord(body) || !Array.isArray(body.approvals)) return [];
+    // The runtime keeps the decided ones in the same list, oldest first. They are left out before
+    // the cap is applied, or a long session's settled questions would push out the one still open.
+    return parseApprovals(body.approvals.filter((a) => isRecord(a) && a.status === "pending"));
   }
 
   async getUI(): Promise<UIBlueprint | null> {

@@ -284,4 +284,11 @@ describe("RuntimeClient — the questions still open on the runtime", () => {
     expect(calls.map((x) => x.url)).toEqual(["http://rt.test:8787/api/sessions/s1/approvals"]);
     expect(open.map((a) => a.id)).toEqual(["appr-1"]);
   });
+
+  it("finds a new question behind a long list of settled ones", async () => {
+    const settled = Array.from({ length: 80 }, (_, i) => ({ id: `old-${i}`, sessionId: "s1", capabilityId: "c", risk: "external_effect", reason: "r", createdAt: "2026-09-04T00:00:00Z", status: "approved" }));
+    stubFetch({ approvals: [...settled, { ...settled[0], id: "new", status: "pending" }] });
+    const open = await new RuntimeClient("s1", "http://rt.test:8787").approvals();
+    expect(open.map((a) => a.id)).toEqual(["new"]);
+  });
 });
