@@ -123,6 +123,39 @@ describe("a first idle the worker did not take", () => {
   });
 });
 
+/**
+ * Idle means the person is in front of this page and doing nothing. In a tab they cannot see they
+ * are somewhere else, and every tab left in the background reported them idle a minute later.
+ */
+describe("a tab nobody is looking at", () => {
+  const show = (visible: boolean) => {
+    Object.defineProperty(document, "hidden", { value: !visible, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  afterEach(() => show(true));
+
+  it("does not report the person idle", async () => {
+    const h = harness();
+    await import("./content");
+    show(false);
+    await vi.advanceTimersByTimeAsync(TICK * 30);
+    expect(h.of("idle")).toHaveLength(0);
+  });
+
+  it("counts idle from the return, not from before it was left", async () => {
+    const h = harness();
+    await import("./content");
+    show(false);
+    await vi.advanceTimersByTimeAsync(TICK * 30);
+    show(true);
+    await vi.advanceTimersByTimeAsync(TICK * 5);
+    expect(h.of("idle")).toHaveLength(0); // back for fifty seconds
+    await vi.advanceTimersByTimeAsync(TICK * 2);
+    expect(h.of("idle")).toHaveLength(1);
+    expect(h.of("idle")[0]?.payload.seconds).toBeLessThanOrEqual(70);
+  });
+});
+
 describe("a page reading the worker did not take", () => {
   it("is read again next cycle instead of being remembered as reported", async () => {
     const h = harness();

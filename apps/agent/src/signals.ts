@@ -28,8 +28,9 @@ export function classifyLine(line: string): Outcome | null {
   const l = line.trim();
   if (!l) return null;
   // build — checked first: "error TS2345" lines are compiler, not test, failures
-  if (/error TS\d+/.test(l) || /Failed to compile/i.test(l) || /Build failed/i.test(l) || /Found \d+ errors?/i.test(l)) return "build_fail";
-  if (/Compiled successfully/i.test(l) || /✓ Compiled/.test(l) || /Build completed/i.test(l) || /\bbuilt in \d+/.test(l) || /Build succeeded/i.test(l)) return "build_ok";
+  if (/error TS\d+/.test(l) || /Failed to compile/i.test(l) || /Build failed/i.test(l) || /Found (?!0\b)\d+ errors?/i.test(l)) return "build_fail";
+  // "Found 0 errors" is the only line a watching tsc prints when the project compiles
+  if (/Found 0 errors/i.test(l) || /Compiled successfully/i.test(l) || /✓ Compiled/.test(l) || /Build completed/i.test(l) || /\bbuilt in \d+/.test(l) || /Build succeeded/i.test(l)) return "build_ok";
   // tests — SUMMARY lines only. The bare "<n> failed / failing" forms must begin the line:
   // an app log piped through the agent says things like "GET /users/42 failed with 500" or
   // "3 failed login attempts", and neither is a test run changing state.
@@ -47,17 +48,80 @@ export function classifyLine(line: string): Outcome | null {
 
 export type Signal = { type: string; source: Source; severity: Severity; payload: Record<string, unknown> };
 
+/** Playwright's own line for what failed, alone on it. Its titles and its other totals follow. */
+const FAILED_ALONE = /^\s*\d+\s+failed\s*$/;
+const PASSED_ALONE = /^\s*\d+\s+passed\b/;
+/** Mocha's totals, in the order it writes them: passing, then pending, then failing. */
+const PASSING = /^\s*\d+\s+passing\b/;
+const PENDING = /^\s*\d+\s+pending\b/;
+const FAILING = /^\s*\d+\s+failing\b/;
+
 /**
  * Turns a stream of output lines into TRANSITIONS: the runtime hears "tests started failing"
  * and "tests pass again", not every line. Pure state machine.
+ *
+ * Two runners write one result over several lines, so a line is not always a whole result.
+ *
+ * Playwright writes `1 failed`, the indented titles of what failed, and then `5 passed`. The
+ * passed line belongs to the failed one as long as every line between them is indented; a blank
+ * line or one that starts in the first column (`Running 6 tests using 1 worker`) is the next run.
+ *
+ * Mocha writes `3 passing` first and `1 failing` after it, so when the passing line arrives the
+ * result is not known yet. It is held until the next line settles it. Mocha always writes one
+ * more line, and `end()` settles it when the output stops there.
  */
 export class OutputTracker {
   private tests: "failing" | "passing" | null = null;
   private build: "failing" | "passing" | null = null;
+  /** Inside a Playwright summary that already said something failed. */
+  private inFailedSummary = false;
+  /** Mocha said tests pass, and has not said yet whether others fail. */
+  private heldPassing = false;
+  /** One line can settle a held result and be news itself; the second signal waits its turn. */
+  private readonly waiting: Signal[] = [];
 
   feed(line: string): Signal | null {
-    const o = classifyLine(line);
-    if (!o) return null;
+    this.read(line);
+    return this.waiting.shift() ?? null;
+  }
+
+  /** The output is over: whatever was still held or waiting, in order. */
+  end(): Signal[] {
+    this.settlePassing();
+    return this.waiting.splice(0);
+  }
+
+  private read(line: string): void {
+    if (this.heldPassing && !PENDING.test(line)) {
+      if (FAILING.test(line)) this.heldPassing = false; // the same run failed: it never passed
+      else this.settlePassing();
+    }
+    if (this.inFailedSummary) {
+      const sameSummary = PASSED_ALONE.test(line);
+      if (sameSummary || !/^\s+\S/.test(line)) this.inFailedSummary = false;
+      if (sameSummary) return;
+    }
+    if (FAILED_ALONE.test(line)) this.inFailedSummary = true;
+    if (PASSING.test(line)) {
+      this.heldPassing = true;
+      return;
+    }
+    const outcome = classifyLine(line);
+    if (outcome) this.apply(outcome, line);
+  }
+
+  private settlePassing(): void {
+    if (!this.heldPassing) return;
+    this.heldPassing = false;
+    this.apply("test_pass", "");
+  }
+
+  private apply(outcome: Outcome, line: string): void {
+    const signal = this.transition(outcome, line);
+    if (signal) this.waiting.push(signal);
+  }
+
+  private transition(o: Outcome, line: string): Signal | null {
     switch (o) {
       case "build_fail": {
         const n = Number(ERROR_COUNT.exec(line)?.[1] ?? 1);
@@ -95,14 +159,21 @@ export class OutputTracker {
 // ── the window in front → a shape ──
 
 /**
- * Chromium-family programs, which this sensor says nothing about.
+ * Browsers, which this sensor says nothing about, whatever engine they run.
  *
- * The browser extension already reports what happens in a browser, by tab and by host. The same
- * fact arriving twice is the runtime counting it twice, and the copy this sensor could send is
- * the coarser one: one window title where the extension has the site the person is actually on.
+ * What a browser window is called is the title of the page somebody is reading, and this agent's
+ * README promises that is neither sent nor photographed. Where the browser extension runs it
+ * already reports the same moment by tab and by host, so the copy this sensor could send would
+ * only be a second, coarser one. The list held the Chromium family alone, which is where the
+ * extension runs, and every other browser's page titles went out.
+ *
  * Matched on the whole program name, since "chromedriver" and "operator-console" are not browsers.
  */
-const BROWSER_APPS = new Set(["chrome", "msedge", "brave", "chromium", "vivaldi", "opera", "whale", "arc", "thorium"]);
+const BROWSER_APPS = new Set([
+  "chrome", "msedge", "brave", "chromium", "vivaldi", "opera", "whale", "arc", "thorium", "duckduckgo",
+  "firefox", "librewolf", "waterfox", "zen", "floorp", "palemoon", "seamonkey", "mullvadbrowser",
+  "iexplore", "microsoftedge",
+]);
 
 /** What this sensor will say about the window in front: which program, and what the window is called. */
 export type WindowShape = { app: string; window: string };

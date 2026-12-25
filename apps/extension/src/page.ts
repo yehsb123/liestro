@@ -40,27 +40,33 @@ export function labelOf(el: Element): string {
   if (aria) return aria;
   const id = el.getAttribute("id");
   const tied = id ? el.ownerDocument.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
-  return textOf(tied) || wrappingLabel(el) || el.getAttribute("placeholder") || "";
+  return labelWords(tied) || labelWords(el.closest("label")) || el.getAttribute("placeholder") || "";
 }
 
+/** Everything a person puts a value into, whether or not it is a form control. */
+const HOLDS_A_VALUE = [
+  "input, textarea, select, button, datalist, output",
+  '[contenteditable]:not([contenteditable="false" i])',
+  "[role=textbox], [role=searchbox], [role=combobox]",
+].join(", ");
+
 /**
- * The words of a label that wraps the box, without the boxes.
+ * The words of a label, without the boxes inside it.
  *
- * `textContent` on a `<label>` takes every text node beneath it, and beneath it is the box
+ * `textContent` on a `<label>` takes every text node beneath it, and beneath it may be the box
  * itself: what sits inside a `<textarea>` is what the person saved the last time they filled the
  * form in, and what sits inside a `<select>` is the list of choices. A server-rendered edit form
  * is exactly that shape, so a label of "소개" arrived carrying the whole self-introduction
  * underneath it, and a language picker arrived labelled with its own options.
  *
- * So the label is read from a copy with the controls taken out, which leaves the words the page
- * wrote for somebody to read and nothing that was ever a value. This is where the layer's
- * promise that it reads no value is actually kept for a wrapping label.
+ * So every label is read from a copy with the controls taken out, however it was found: a label
+ * tied by `for` can wrap its box too. This is where the layer's promise that it reads no value is
+ * actually kept for a label.
  */
-function wrappingLabel(el: Element): string {
-  const label = el.closest("label");
+function labelWords(label: Element | null): string {
   if (!label) return "";
   const copy = label.cloneNode(true) as Element;
-  for (const control of Array.from(copy.querySelectorAll("input, textarea, select, button, datalist, output"))) control.remove();
+  for (const control of Array.from(copy.querySelectorAll(HOLDS_A_VALUE))) control.remove();
   return textOf(copy);
 }
 

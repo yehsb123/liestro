@@ -55,6 +55,14 @@ describe("what this sensor will say about a window", () => {
     }
   });
 
+  it("is nothing about a browser outside the Chromium family either", () => {
+    // the promise is about browser windows, not about which engine draws them: a page title from
+    // Firefox says what somebody is reading just as much as one from Chrome does
+    for (const app of ["firefox", "Firefox.exe", "librewolf", "waterfox", "zen", "floorp", "palemoon", "seamonkey", "mullvadbrowser", "iexplore", "MicrosoftEdge", "DuckDuckGo"]) {
+      expect(windowShape(app, "Instagram"), app).toBeNull();
+    }
+  });
+
   it("is still said for a program whose name merely contains a browser name", () => {
     expect(windowShape("chromedriver", "x")).not.toBeNull();
     expect(windowShape("operator-console", "x")).not.toBeNull();
