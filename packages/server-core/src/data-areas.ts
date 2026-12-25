@@ -42,7 +42,7 @@ export const DATA_AREAS: Record<DataArea, AreaRule> = {
   task_output: { owner: "user", writer: "executor", zone: "work", backup: true, export: "content" },
   // kept apart from backups: restoring an old copy of it would bring deleted data back
   deletion_ledger: { owner: "server", writer: "lifecycle", zone: "control", backup: false, export: "content" },
-  // names and times. On a new machine every device is added again, so an old list would be wrong
+  // names and times, and the public key of each lock. On a new machine every device is added again, so an old list would be wrong
   devices: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
   egress_log: { owner: "server", writer: "proxy", zone: "control", backup: false, export: "content" },
 };

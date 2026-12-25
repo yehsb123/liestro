@@ -12,6 +12,7 @@ import {
   createApiHandler,
   createNoticeHub,
   createPairings,
+  createPasskeys,
   encodeCredential,
   revokeAccess,
   signIdentity,
@@ -21,11 +22,13 @@ import {
   type ApiDeps,
   type DeviceRecord,
   type DeviceView,
+  type PasskeyRecord,
   type PushSubscriptionRecord,
   type Schedule,
   type SessionView,
 } from "./index";
 import { createWorld } from "./integration/world";
+import { createTestAuthenticator } from "./test-authenticator";
 import { allowTestDoubles } from "./test-doubles";
 
 // real identities over a real socket; nothing is executed
@@ -386,5 +389,78 @@ describe("the way in over HTTP", () => {
     expect([...held.values()]).toMatchObject([{ ownerId: "owner", deviceId: "phone", endpoint }]);
     await owner.ask("POST", "/v1/devices/phone/revoke");
     expect(held.size).toBe(0);
+  });
+});
+
+/** The same, with devices whose locks are checked for real. */
+async function setupWithLocks() {
+  const site = { rpId: "liestro.example", origin: "https://liestro.example" };
+  const kept = new Map<string, PasskeyRecord>();
+  const passkeys = createPasskeys({
+    site,
+    store: { put: async (key, record) => void kept.set(key, record), get: async (key) => kept.get(key), delete: async (key) => kept.delete(key) },
+    clock: () => new Date().toISOString(),
+  });
+  const made = await setup(passkeys.confirm, { passkeys });
+  const pair = async (code: string) => {
+    const { body } = await made.as(undefined).ask("POST", "/v1/pair", { code });
+    return { ...body, ...made.as(body.credential) };
+  };
+  return { ...made, kept, pair, newPhone: () => createTestAuthenticator(site) };
+}
+
+describe("a device's lock over HTTP", () => {
+  it("lets a paired phone enrol once, then approve and add a device by unlocking", async () => {
+    const { pairings, pair, newPhone, kept } = await setupWithLocks();
+    const phone = newPhone();
+    const device = await pair(pairings.offer("owner"));
+    expect(device.lock).toEqual({ challenge: expect.stringMatching(/^[0-9a-f]{64}$/), rpId: "liestro.example" });
+    const { challenge } = device.lock;
+    expect((await device.ask("POST", "/v1/devices/lock", phone.register(challenge))).status).toBe(201);
+    expect(await device.ask("POST", "/v1/devices/lock", newPhone().register(challenge))).toEqual({ status: 403, body: { code: "lock_refused" } });
+
+    await device.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const { body } = await device.ask("POST", "/v1/sessions/s/tasks", { taskId: "t", ...DELETE });
+    const { digest } = body.approvals[0];
+    const approve = (assertion: unknown) => device.ask("POST", "/v1/sessions/s/tasks/t/approve", { digest, assertion });
+    expect((await approve(phone.assert("ab".repeat(32)))).status).toBe(403);
+    expect((await approve(newPhone().assert(digest))).status).toBe(403);
+    expect((await approve(phone.assert(digest))).body.tasks[0].status).toBe("queued");
+
+    const asked = (await device.ask("POST", "/v1/devices/challenge")).body.challenge;
+    const added = await device.ask("POST", "/v1/devices", { challenge: asked, assertion: phone.assert(asked) });
+    expect(added.status).toBe(201);
+    // the next device gets an invitation of its own, and its own lock
+    const tablet = await pair(added.body.code);
+    expect((await tablet.ask("POST", "/v1/devices/lock", newPhone().register(tablet.lock.challenge))).status).toBe(201);
+    expect(kept.size).toBe(2);
+
+    await device.ask("POST", `/v1/devices/${device.deviceId}/revoke`);
+    expect([...kept.values()].map((k) => k.deviceId)).toEqual([tablet.deviceId]);
+  });
+
+  it("gives a stolen credential no way to enrol a lock, to approve, or to add a device", async () => {
+    const { owner, pairings, pair, newPhone, kept } = await setupWithLocks();
+    const device = await pair(pairings.offer("owner"));
+    const thief = newPhone();
+    // nothing a credential can ask for hands out an invitation
+    const { credential, deviceId, ...rest } = (await device.ask("POST", "/v1/renew")).body;
+    expect([typeof credential, deviceId, rest]).toEqual(["string", device.deviceId, {}]);
+    const asked = (await device.ask("POST", "/v1/devices/challenge")).body.challenge;
+    expect((await device.ask("POST", "/v1/devices/lock", thief.register(asked))).status).toBe(403);
+    expect((await device.ask("POST", "/v1/devices", { challenge: asked, assertion: thief.assert(asked) })).status).toBe(403);
+    expect(kept.size).toBe(0);
+
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const { digest } = (await owner.ask("POST", "/v1/sessions/s/tasks", { taskId: "t", ...DELETE })).body.approvals[0];
+    expect(await owner.ask("POST", "/v1/sessions/s/tasks/t/approve", { digest, assertion: thief.assert(digest) })).toEqual({
+      status: 403, body: { code: "presence_required" },
+    });
+  });
+
+  it("offers no lock where the server cannot check one", async () => {
+    const { as, owner, pairings } = await setup(undefined, { confirmPresence: undefined });
+    expect((await as(undefined).ask("POST", "/v1/pair", { code: pairings.offer("owner") })).body).not.toHaveProperty("lock");
+    expect((await owner.ask("POST", "/v1/devices/lock", {})).status).toBe(403);
   });
 });

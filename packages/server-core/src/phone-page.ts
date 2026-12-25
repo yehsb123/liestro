@@ -49,6 +49,7 @@ export function phonePage(nonce: string, files: StaticFiles): string {
 <header><h1>Liestro</h1><select id="sessions" aria-label="세션"></select><button id="new">새 세션</button></header>
 <p id="message" role="status"></p>
 <form id="join" hidden><label>등록 주소나 코드 <input name="code" required autocomplete="off"></label><button>이 기기 등록</button></form>
+<form id="lock" hidden><p>이 기기로 승인하려면 화면 잠금(지문, 얼굴, PIN)을 등록하세요. 등록은 기기를 추가한 뒤 2분 안에 한 번만 할 수 있습니다.</p><button>화면 잠금 등록</button></form>
 <main id="app" hidden>
   <section><h2 id="status"></h2>
     <div class="row"><button id="pause">일시정지</button><button id="resume">다시 시작</button><button id="stop" class="risky">세션 종료</button>
@@ -119,8 +120,8 @@ self.addEventListener("notificationclick", (event) => {
 const SCRIPT = `
 "use strict";
 const $ = (id) => document.getElementById(id);
-const KEY = "liestro.credential", DEVICE = "liestro.device";
-let current = "", talk = [], reading, pushKey;
+const KEY = "liestro.credential", DEVICE = "liestro.device", LOCK = "liestro.lock";
+let current = "", talk = [], reading, pushKey, invitation;
 const say = (text) => { $("message").textContent = text; };
 const RISK = { read: "읽기", safe_write: "저장", external_effect: "외부에 영향", destructive: "되돌릴 수 없음" };
 const STATE = { awaiting_approval: "승인 대기", queued: "대기 중", running: "실행 중", succeeded: "완료", failed: "실패", cancelled: "취소함",
@@ -129,6 +130,7 @@ const WHY = { unauthenticated: "기기를 다시 등록하세요.", identity_exp
   approval_expired: "승인 시간이 지났습니다. 작업을 다시 요청하세요.", sandbox_unavailable: "이 서버에는 아직 이 기능을 실행할 곳이 없습니다.",
   session_stopped: "종료된 세션입니다.", session_not_ready: "세션이 멈춰 있습니다. 다시 시작한 뒤 시도하세요.", invalid_command: "입력한 내용을 확인하세요.",
   pairing_refused: "등록 코드가 틀렸거나 시간이 지났습니다.", presence_required: "본인 확인이 되지 않아 거절했습니다. 이 서버에 본인 확인이 준비돼 있는지 확인하세요.",
+  lock_refused: "화면 잠금을 등록하지 못했습니다. 새 등록 주소를 만들어 이 기기를 다시 추가하세요.",
   approval_mismatch: "요청 내용이 화면과 달라졌습니다. 새로 고친 뒤 다시 확인하세요.", approval_not_pending: "이미 처리된 요청입니다.",
   resource_busy: "브라우저나 데스크톱을 다른 작업이 쓰고 있습니다. 잠시 뒤 다시 시도하세요." };
 const OUTCOME = { allowed: "허용함", malformed: "주소 오류", port: "막은 포트", private: "사설 주소", not_allowed: "허용 안 됨", unresolved: "주소를 찾지 못함" };
@@ -172,6 +174,39 @@ async function listen(res, on) {
   }
 }
 
+const bytesOf = (hex) => Uint8Array.from(hex.match(/../g), (pair) => parseInt(pair, 16));
+const packed = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/[+]/g, "-").replace(/[/]/g, "_").replace(/=/g, "");
+const unpacked = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+/** The browser's own words for a prompt that was closed are in English and say little. */
+const prompted = (asking) => asking.catch((error) => {
+  throw new Error("화면 잠금을 확인하지 못했습니다. 창을 닫았거나 시간이 지났으면 다시 누르세요. (" + error.name + ")");
+});
+/** Has this device unlocked for exactly this value, which is what the server checks the answer against. */
+async function unlocked(challenge) {
+  const held = JSON.parse(localStorage.getItem(LOCK) || "null");
+  if (!held && !$("lock").hidden) throw new Error("먼저 위에서 이 기기의 화면 잠금을 등록하세요.");
+  if (!held) throw new Error("이 기기에는 등록된 화면 잠금이 없습니다. 새 등록 주소를 만들어 이 기기를 다시 추가하세요.");
+  const { response } = await prompted(navigator.credentials.get({ publicKey: { challenge: bytesOf(challenge), rpId: held.rpId,
+    allowCredentials: [{ type: "public-key", id: unpacked(held.id), transports: ["internal"] }], userVerification: "required", timeout: 60000 } }));
+  return { id: held.id, clientDataJSON: packed(response.clientDataJSON), authenticatorData: packed(response.authenticatorData), signature: packed(response.signature) };
+}
+$("lock").onsubmit = (event) => {
+  event.preventDefault();
+  run(async () => {
+    if (!window.PublicKeyCredential) throw new Error("이 브라우저에서는 화면 잠금을 등록할 수 없습니다.");
+    const { challenge, rpId } = invitation;
+    // the id is the device's and not the person's: one person's keys may be synced, and a second key with the same id replaces the first
+    const user = { id: new TextEncoder().encode(localStorage.getItem(DEVICE)), name: "Liestro", displayName: "Liestro" };
+    const made = await prompted(navigator.credentials.create({ publicKey: { challenge: bytesOf(challenge), rp: { id: rpId, name: "Liestro" }, user,
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], attestation: "none", timeout: 60000,
+      authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "discouraged", userVerification: "required" } } }));
+    await api("POST", "/v1/devices/lock", { clientDataJSON: packed(made.response.clientDataJSON), authenticatorData: packed(made.response.getAuthenticatorData()) });
+    $("lock").hidden = true;
+    localStorage.setItem(LOCK, JSON.stringify({ id: packed(made.rawId), rpId }));
+    say("화면 잠금을 등록했습니다. 승인할 때마다 화면 잠금을 확인합니다.");
+  });
+};
+
 const card = (title, action, ...rest) =>
   el("div", { className: "card" }, el("strong", { textContent: title }), el("pre", { textContent: JSON.stringify(action, null, 1) }), ...rest);
 const answer = (taskId, what, body) => async () => { draw(await api("POST", here("/tasks/" + encodeURIComponent(taskId) + "/" + what), body || {})); };
@@ -182,7 +217,7 @@ function draw(view) {
   $("approvals").replaceChildren(...view.approvals.map((a) => card(
     a.reasonSummary, a.action,
     el("p", { textContent: "위험도: " + RISK[a.risk] + " · 요청: " + a.askedBy + " · " + new Date(a.expiresAt).toLocaleTimeString() + "까지" }),
-    el("div", { className: "row" }, button("승인", answer(a.taskId, "approve", { digest: a.digest }), a.risk !== "read"), button("거절", answer(a.taskId, "reject"))),
+    el("div", { className: "row" }, button("승인", async () => answer(a.taskId, "approve", { digest: a.digest, assertion: await unlocked(a.digest) })(), a.risk !== "read"), button("거절", answer(a.taskId, "reject"))),
   )));
   if (!view.approvals.length) $("approvals").textContent = "기다리는 요청이 없습니다.";
   $("tasks").replaceChildren(...view.tasks.map((t) => {
@@ -300,7 +335,7 @@ for (const what of ["pause", "resume", "stop"]) {
 $("level").onchange = (event) => run(async () => draw(await api("POST", here("/autonomy"), { level: Number(event.target.value) })));
 $("pair").onclick = () => run(async () => {
   const { challenge } = await api("POST", "/v1/devices/challenge", {});
-  const { code } = await api("POST", "/v1/devices", { challenge });
+  const { code } = await api("POST", "/v1/devices", { challenge, assertion: await unlocked(challenge) });
   $("code").textContent = "10분 안에 새 기기에서 여세요: " + location.origin + "/#pair=" + code;
 });
 $("forget").onclick = () => {
@@ -344,12 +379,18 @@ $("quiet").onclick = () => run(async () => {
 $("join").onsubmit = (event) => {
   event.preventDefault();
   const code = event.target.code.value.split("#pair=").pop().trim();
-  run(async () => { await pair(code); location.reload(); });
+  // without a reload, which would lose the invitation to enrol the lock
+  run(async () => { await pair(code); $("join").hidden = true; await start(); });
 };
 /** The name is only there for its owner to tell their devices apart. */
 async function pair(code) {
   const kind = /iPhone|iPad|Android|Windows|Macintosh|Linux/.exec(navigator.userAgent);
-  keep(await api("POST", "/v1/pair", { code, name: kind ? kind[0] : "Browser" }));
+  const paired = await api("POST", "/v1/pair", { code, name: kind ? kind[0] : "Browser" });
+  keep(paired);
+  // it belonged to the device this browser was before
+  localStorage.removeItem(LOCK);
+  invitation = paired.lock;
+  $("lock").hidden = !invitation;
 }
 
 function keep({ credential, deviceId }) { localStorage.setItem(KEY, credential); localStorage.setItem(DEVICE, deviceId); }
@@ -381,10 +422,14 @@ run(async () => {
     $("join").hidden = false;
     return say("등록된 기기가 아닙니다. 서버나 다른 기기에서 만든 등록 주소를 넣으세요.");
   }
+  await start();
+});
+
+async function start() {
   await renew();
   setInterval(() => run(renew), 6 * 60 * 60 * 1000);
   await refresh();
   follow();
   await preparePush();
-});
+}
 `;

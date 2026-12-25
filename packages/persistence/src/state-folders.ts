@@ -12,6 +12,7 @@ export function stateFolders(stateDir: string) {
     schedules: join(control, "schedules"),
     push: join(control, "push"),
     devices: join(control, "devices"),
+    passkeys: join(control, "passkeys"),
     /** a file, one per session */
     egressOf: (sessionId: string) => join(control, "egress", `${digestOf("liestro.egress.v1", { sessionId })}.jsonl`),
     deletions: join(control, "deletions"),
