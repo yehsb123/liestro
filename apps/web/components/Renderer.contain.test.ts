@@ -66,3 +66,12 @@ describe("a component that throws while it is drawn", () => {
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 });
+
+describe("switching tabs", () => {
+  it("does not carry what was typed in one tab into the next", async () => {
+    await draw(node("Tabs", {}, [node("CodeEditor", { title: "a.ts", value: "file a" }, undefined, "a"), node("CodeEditor", { title: "b.ts", value: "file b" }, undefined, "b")]));
+    host.querySelector("textarea")!.value = "typed into a";
+    await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "b.ts")!.click());
+    expect(host.querySelector("textarea")!.value).toBe("file b");
+  });
+});

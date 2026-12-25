@@ -454,7 +454,8 @@ function TabsNode({ node }: { node: UIComponent }) {
           </button>
         ))}
       </div>
-      {current ? <Render node={current} /> : null}
+      {/* keyed, or React reuses one tab's inputs for the next and shows what was typed there */}
+      {current ? <Render key={current.id} node={current} /> : null}
     </div>
   );
 }
