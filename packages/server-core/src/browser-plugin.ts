@@ -175,16 +175,30 @@ export type OpenBrowser = {
   worker: BrowserWorker;
   /** Resolves only when nothing of the worker is running any more. May be called more than once. */
   close(): Promise<void>;
+  /** Give it back for the session's next task instead of closing it. Only `KeptBrowsers` offers this. */
+  release?(): Promise<void>;
+  /**
+   * Look at the same worker again and hand it out for another task, with a new proof and a new identity.
+   * Rejects when it is gone or not isolated any more. A browser without this is closed after its task.
+   */
+  renew?(): Promise<OpenBrowser>;
 };
 
-/** What starts browser workers. Nothing real implements it: that takes an egress proxy first. */
+/** What starts browser workers. `ChromiumHost` is one, and `KeptBrowsers` goes around it. */
 export interface BrowserHost {
   /** Rejects when there is no isolated browser to be had, whatever the reason. */
   open(sessionId: string): Promise<OpenBrowser>;
+  /** the workers that wait for their session's next task, for `reconcile` to leave alone */
+  keptWorkers?(): readonly string[];
+  /** Resolves when nothing of this session's browser is running any more. */
+  endSession?(sessionId: string): Promise<void>;
+  /** The same for every session. None is opened after that. */
+  closeAll?(): Promise<void>;
 }
 
 /**
- * Run one task in a browser of its own, the way `runInSandbox` does for the other tools. A task
+ * Run one task in its session's browser, the way `runInSandbox` does for the other tools. The browser
+ * is closed afterwards, or given back when it can be kept and it is known what the task did. A task
  * that may not start, for want of an approval above all, is refused before any browser is opened.
  * `runTask` then checks that the browser's worker is isolated and belongs to this session.
  */
@@ -199,6 +213,7 @@ export async function runInBrowser(
   const context = () => ({ now: host.clock(), actor: host.actor });
   const refuse = (code: RefusalCode) => recordRefusal(store, sessionId, code, { command: "task.start", taskId }, context());
   let browser: OpenBrowser | undefined;
+  let released = false;
   try {
     const loaded = await store.load(sessionId);
     if (!loaded) return { ok: false, code: "session_not_found" };
@@ -214,11 +229,19 @@ export async function runInBrowser(
       handles: checked.handles,
       isolation: checked.isolation,
       execute: async (task, grant) => {
+        let known = false;
         try {
-          return await checked.execute(task, grant);
+          const outcome = await checked.execute(task, grant);
+          known = outcome.ok || !outcome.unknown;
+          return outcome;
         } finally {
           // when this fails the outcome does not count, because something may still be running in there
-          await opened.close();
+          if (known && opened.release) {
+            await opened.release();
+            released = true;
+          } else {
+            await opened.close();
+          }
         }
       },
       cancel: () => opened.close(),
@@ -228,7 +251,7 @@ export async function runInBrowser(
     return { ok: false, code: "check_failed" };
   } finally {
     // for a task that never started
-    await browser?.close().catch(() => undefined);
+    if (!released) await browser?.close().catch(() => undefined);
   }
 }
 

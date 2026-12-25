@@ -34,6 +34,8 @@ export type ServerDeps = {
   browsers?: BrowserHost;
   /** The sandbox whose workers the browsers are, as for `connectors`. */
   browserSandbox?: SandboxKind;
+  /** The desktops people watch. Whoever shows them ends them, so they are only left alone here. */
+  desktops?: { keptWorkers(): readonly string[] };
   /** without it, or without `secrets`, every call to a service outside is refused */
   connectors?: {
     host: ConnectorHost;
@@ -64,7 +66,10 @@ export type RunningServer = {
   readonly sandbox: SandboxKind;
   /** Run one queued task in a worker of its own. */
   run(sessionId: string, taskId: string): Promise<DispatchResult>;
-  /** Resolves when no task of these sessions has a worker any more, and rejects when that takes too long. */
+  /**
+   * Resolves when no task of these sessions has a worker any more and no browser waits for their next
+   * one. Rejects when that takes too long.
+   */
   settled(sessionIds: readonly string[], timeoutMs?: number): Promise<void>;
   /**
    * Take on nothing new, let running tasks finish for a moment, then end their workers. Rejects
@@ -123,7 +128,8 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
 
   const named = new Set<string>();
   const cleanUp = async (): Promise<string[]> => {
-    const { failures, unknown, orphans } = await reconcile({ sessions, ledger, clock, containers: host, system: await deps.system() });
+    const kept = () => [...(browsers?.keptWorkers?.() ?? []), ...(deps.desktops?.keptWorkers() ?? [])];
+    const { failures, unknown, orphans } = await reconcile({ sessions, ledger, clock, containers: host, system: await deps.system(), kept });
     if (unknown.length > 0) say(`tasks with an unknown outcome: ${unknown.join(", ")}`);
     if (orphans.length > 0) say(`forgotten workers removed: ${orphans.join(", ")}`);
     const unreadable = ((await host.unreadable?.()) ?? []).filter((workerId) => !named.has(workerId));
@@ -208,8 +214,11 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
       await job; // its result is saved by then
     });
     const failed = (error: unknown) => say(`a worker could not be ended: ${messageOf(error)}`);
-    await inTime(closeMs, Promise.all([...ending.map((end) => end.catch(failed)), cleaning]));
+    let browsersGone = browsers?.closeAll === undefined;
+    const kept = browsers?.closeAll?.().then(() => void (browsersGone = true), failed);
+    await inTime(closeMs, Promise.all([...ending.map((end) => end.catch(failed)), cleaning, kept]));
     if (jobs.size > 0) throw new Error(`${jobs.size} task(s) had not ended when the server stopped`);
+    if (!browsersGone) throw new Error("a browser had not ended when the server stopped");
   };
 
   return {
@@ -233,7 +242,8 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
     },
     settled: async (sessionIds, timeoutMs = DEFAULT_SETTLE_MS) => {
       const theirs = [...jobs.keys()].filter((job) => sessionIds.includes(sessionOf.get(job) ?? ""));
-      if (!(await inTime(timeoutMs, Promise.all(theirs)))) throw new Error("a task of these sessions is still running");
+      const ended = Promise.all(theirs).then(() => Promise.all(sessionIds.map((id) => browsers?.endSession?.(id))));
+      if (!(await inTime(timeoutMs, ended))) throw new Error("a task of these sessions is still running");
     },
     stop: () => (stopped ??= shutDown()),
   };

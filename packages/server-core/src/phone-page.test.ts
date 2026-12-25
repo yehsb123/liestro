@@ -12,6 +12,7 @@ class FakeElement {
   onsubmit?: (event: unknown) => void;
   append(...more: unknown[]) { this.children.push(...more); }
   replaceChildren(...all: unknown[]) { this.children = all; }
+  querySelectorAll() { return []; }
   reset() {}
 }
 

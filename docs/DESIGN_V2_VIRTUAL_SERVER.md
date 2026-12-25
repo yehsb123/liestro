@@ -279,7 +279,7 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 - 코드 있음: "일부"는 바깥과 닿는 부분이 계약(인터페이스)만 있다는 뜻입니다.
 - 단위 테스트: 2026년 12월 25일 리눅스 컨테이너(Node 22)에서 전부 통과했습니다.
 - 실제 실행: 진짜 Worker, 모델, 폰, 외부 서비스로 한 번 이상 동작했는지입니다. "예"인 항목은 같은 날 Docker로 띄운
-  서버와 진짜 bubblewrap Worker를 PC 크롬의 폰 화면에서 조작해 확인했습니다.
+  서버와 진짜 bubblewrap Worker를 PC 크롬의 폰 화면에서 조작해 확인했습니다. 일부만 확인한 항목은 메모에 적었습니다.
 
 파일은 모두 `packages/server-core/src` 에 있습니다.
 
@@ -288,8 +288,8 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 채팅 스트리밍, 첫 토큰 1초 이내 | 예 | 예 | 아니요 | `chat-stream.ts`, `chat-models.ts`. 시간은 재지 않음 |
 | 장기 기억 파일, 사람·그룹 기억 | 예 | 예 | 예 | `memory-tool.ts`. 같은 사람의 세션끼리 기억을 공유 |
 | 파일·문서 생성과 보관 | 예 | 예 | 예 | `workspace-tools.ts`. 글 파일만 가능 |
-| 서버 브라우저, 로그인 세션 분리 | 일부 | 예 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`. bubblewrap에서만 가능. 작업마다 브라우저를 새로 띄워 여러 작업에 걸친 로그인은 안 됨 |
-| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 예 | 아니요 | `desktop-share.ts`, `desktop-network.ts`. 화면과 WebRTC 연결은 계약만 있음 |
+| 서버 브라우저, 로그인 세션 분리 | 일부 | 예 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠. 실제 Chromium으로 페이지 열기, 읽기, 허용하지 않은 주소 차단을 확인했고 로그인은 확인하지 않음 |
+| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 예 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `phone-page.ts`. WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음. Worker가 화면을 만들고 입력을 받는 것까지 확인함 |
 | 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | 파일 쓰기와 문법 검사까지. 코드 실행은 `CLAUDE.md` 규칙 1을 고친 뒤에 가능 |
 | 서브에이전트 병렬 작업 | 예 | 예 | 아니요 | `agents.ts`, `task-pump.ts`. 모의 모델로만 확인함 |
 | 예약 작업과 알림 | 예 | 예 | 아니요 | `schedules.ts`, `notifications.ts`, `web-push.ts`. 화면을 닫은 동안의 알림은 웹 푸시를 켰을 때만 도착 |
@@ -297,7 +297,7 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 승인 카드와 감사 기록 | 예 | 예 | 예 | `http-api.ts`, `phone-page.ts`. 화면에서 감사 기록을 보고 해시 체인을 확인 |
 | Gmail·GitHub 같은 외부 연결 | 예 | 예 | 아니요 | `connectors.ts`, `bwrap-connector.ts`, `google-sign-in.ts`. bubblewrap에서만 가능 |
 | 전체 내보내기와 전체 삭제 | 예 | 예 | 예 | `owner-data.ts`. bubblewrap에서만 가능 |
-| 폰 앱에서 전부 조작 | 일부 | 예 | 아니요 | `phone-page.ts`. 화면 스크립트는 DOM 대역으로 실행해 검사함. 데스크톱 화면 보기는 없음 |
+| 폰 앱에서 전부 조작 | 일부 | 예 | 아니요 | `phone-page.ts`. 화면 스크립트는 DOM 대역으로 실행해 검사함. 데스크톱 화면 보기는 코드만 있음 |
 
 ### P0 안전 항목
 
@@ -316,5 +316,9 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 남은 일 | 항목 |
 |---|---|
 | 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 서브에이전트, 폰 잠금 확인, 예약 작업과 알림 |
-| 실제 계정과 Chromium으로 확인 | 외부 연결, Gmail 로그인, 서버 브라우저 |
-| 코드 작성 | 여러 작업에 걸쳐 살아 있는 브라우저, 가상 데스크톱과 폰의 데스크톱 화면, 코드 실행 |
+| 실제 계정으로 확인 | 외부 연결, Gmail 로그인, 서버 브라우저의 로그인 |
+| 라이브러리 확인과 설치 후 연결 | 데스크톱 화면 공유. 확인할 항목은 [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있음 |
+| `CLAUDE.md` 규칙 1 변경 후 코드 작성 | 코드 실행 |
+
+코드를 고친 뒤에는 `pnpm typecheck`, `pnpm test:docker`, `pnpm test:docker --isolation` 순서로 확인합니다. 앞 단계가
+실패하면 뒤 단계의 결과는 근거로 쓰지 않습니다.

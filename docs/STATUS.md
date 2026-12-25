@@ -8,7 +8,8 @@ Run on Windows 11 with Docker Desktop (WSL2). This replaces the two "not verifie
 
 - The images build and `docker compose --profile server up -d --wait` turns healthy. After an event and a
   restart, the event is in Postgres and `POST /api/sessions/:id/resume` brings the open problem back.
-- Real bubblewrap workers: 13 of 13 (`pnpm test:docker --isolation`). The 9 failures recorded on December 24
+- Real bubblewrap workers: 17 of 17 (`pnpm test:docker --isolation`), among them a real desktop and a real
+  Chromium. The 9 failures recorded on December 24
   came from that machine's AppArmor.
 - Real Docker workers and a real Postgres (`pnpm test:integration`): 15 of 16 on Windows. The other one
   listens on the address containers know the host by, which Docker Desktop keeps inside its own machine, and it
@@ -37,13 +38,40 @@ Known and not fixed:
 - After more than 25 seconds without a socket, the body may take up to 65 seconds to come back.
 - Session state grows without a limit, and the server container shares a network and a database superuser with
   the runtime.
+
+## A worker with a screen (2026-12-25): see ADR 0019
+
+Written without running anything, and run since: the typecheck, the unit tests, and one real desktop in a real
+worker, which shows a picture, goes on after input and is gone when it is closed.
+
+- Written in `@particle/server-core`: `bwrap-desktop.ts` with 10 unit tests, and `integration/desktop.itest.ts`.
+- Changed in code that was there: `bwrapArgs` takes a desktop when asked to, `workerFaults` accepts one without
+  a network, `reconcile` is told which desktops are in use, and a viewer is told when a desktop stops by itself.
+  No earlier test was changed.
+- Not there: the WebRTC library, so **no desktop can be watched yet**, and `server-main.ts` does not start any.
+- The isolation tests pass in a container. `code.run` stays closed all the same, because rule 1 of `CLAUDE.md`
+  forbids it.
+
+## Browsers kept between tasks, and the WebRTC end of a desktop (2026-12-25): see ADR 0018
+
+Written without running anything, and run since: the typecheck and the unit tests. A server in Docker with
+Debian's Chromium 156 opened and read a page on the session's list and was refused one that is not on it. That
+found two defects, both fixed: the documented path was a script that cannot run in a worker, and a refused page
+was reported as a crash. Signing in to a site over several tasks has not been tried.
+
+- Written in `@particle/server-core`: `kept-browsers.ts` and `desktop-peer.ts`, each with a test file. The
+  phone's page can show and steer a desktop. `server-main.ts` reads `LIESTRO_BROWSER_KEEP_MINUTES`.
+- Changed in code that was there: `runInBrowser` gives a browser back when it can be kept, `reconcile` leaves
+  kept workers alone, and `settled` and `stop` end them. No earlier test was changed.
+- Not there: a worker with a screen and a WebRTC library, so no desktop can be watched yet.
+- `code.run` was not connected. Rule 1 of `CLAUDE.md` would have to be changed first.
+
 ## Device locks, Chromium workers, Gmail's sign-in, export and erasure (2026-12-25): see ADR 0017
 
-Written without running anything, and run since: the typecheck, 423 tests of `server-core` and 33 of
-`persistence` in a Linux container, and 13 isolation tests with real workers. Tried on a server in Docker, from
-desktop Chrome with a virtual authenticator: the lock, the audit trail and its check, export and erasure, after
-which no session and no audit record was left in Postgres. Not tried: a real phone, a Chromium worker, a
-Google account. A server with `LIESTRO_CHROMIUM` tries a browser as it starts.
+Written without running anything, and run since: the typecheck, the tests of `server-core` and `persistence` in
+a Linux container, and the isolation tests. Tried on a server in Docker, from desktop Chrome with a virtual
+authenticator: the lock, the audit trail and its check, export and erasure, after which no session and no audit
+record was left in Postgres. Not tried: a real phone and a Google account.
 
 - Written in `@particle/server-core`: `webauthn.ts`, `cdp-browser.ts`, `bwrap-browser.ts`,
   `google-sign-in.ts` and `owner-data.ts`. The phone's page registers a lock, signs in to Gmail, shows and
@@ -54,7 +82,7 @@ Google account. A server with `LIESTRO_CHROMIUM` tries a browser as it starts.
   is its own directory, and the digest that stands in for bubblewrap's image covers both filters.
 - Added: `webauthn.test.ts`, `cdp-browser.test.ts`, `google-sign-in.test.ts`, `owner-data.test.ts`, and cases
   in `bwrap.test.ts` and `http-api.test.ts`. No earlier assertion was changed.
-- Not there: an integration test with a real Chromium, a browser with Docker, a browser that lives longer than
+- Not there: a browser with Docker, a browser that lives longer than
   one task, a desktop, and running code a model wrote.
 
 ## P0: presence, locks and egress per session (2026-12-25): see ADR 0016
