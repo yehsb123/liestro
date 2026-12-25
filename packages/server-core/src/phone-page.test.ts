@@ -138,3 +138,39 @@ describe("a phone whose credential is no longer good", () => {
     expect([page.$("join").hidden, page.$("app").hidden]).toEqual([true, false]);
   });
 });
+
+describe("what is said in a session", () => {
+  const reply = (text: string): Answer => ({ body: events({ type: "token", text } as { type: string }, { type: "done" }) });
+  const said = (page: Awaited<ReturnType<typeof openPage>>) => page.asked.filter((a) => a.request.endsWith("/chat")).at(-1);
+
+  it("is not sent to the model of a new session, and is still there on the way back", async () => {
+    const page = await openPage((request) => (request.endsWith("/chat") ? reply("answer") : undefined), "good");
+    await page.submit("ask", { text: "secret of one" });
+    await page.click("new");
+    expect(page.chat()).toEqual([]);
+    await page.submit("ask", { text: "hello two" });
+    expect(said(page)).toEqual({ request: "POST /v1/sessions/two/chat", body: { messages: [{ role: "user", text: "hello two" }] } });
+
+    await page.choose("one");
+    expect(page.chat()).toEqual(["secret of one", "answer"]);
+    await page.submit("ask", { text: "and now" });
+    expect(said(page)?.body.messages.map((m: { text: string }) => m.text)).toEqual(["secret of one", "answer", "and now"]);
+  });
+
+  it("stays in its session when the answer comes after another one was opened", async () => {
+    let finish = (_answer: Answer) => {};
+    const page = await openPage((request) => {
+      if (request === "POST /v1/sessions/one/chat") return new Promise((done) => (finish = done));
+      return request.endsWith("/chat") ? reply("from two") : undefined;
+    }, "good");
+    await page.submit("ask", { text: "slow question" });
+    await page.click("new");
+    finish(reply("late answer"));
+    await settle();
+    expect(page.chat()).toEqual([]);
+    await page.submit("ask", { text: "hello two" });
+    expect(said(page)?.body.messages).toEqual([{ role: "user", text: "hello two" }]);
+    await page.choose("one");
+    expect(page.chat()).toEqual(["slow question", "late answer"]);
+  });
+});

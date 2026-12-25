@@ -121,7 +121,7 @@ const SCRIPT = `
 "use strict";
 const $ = (id) => document.getElementById(id);
 const KEY = "liestro.credential", DEVICE = "liestro.device", LOCK = "liestro.lock";
-let current = "", talk = [], reading, pushKey, invitation;
+let current = "", reading, pushKey, invitation;
 const say = (text) => { $("message").textContent = text; };
 const RISK = { read: "읽기", safe_write: "저장", external_effect: "외부에 영향", destructive: "되돌릴 수 없음" };
 const STATE = { awaiting_approval: "승인 대기", queued: "대기 중", running: "실행 중", succeeded: "완료", failed: "실패", cancelled: "취소함",
@@ -242,9 +242,20 @@ function draw(view) {
   if (!view.tasks.length) $("tasks").textContent = "아직 작업이 없습니다.";
 }
 
+/** For each session what was said, which is all its model is ever sent, and the lines that show it. */
+const talks = new Map();
+function talkOf(id) {
+  if (!talks.has(id)) talks.set(id, { said: [], lines: [] });
+  return talks.get(id);
+}
+function enter(id) {
+  current = id;
+  $("chat").replaceChildren(...talkOf(id).lines);
+}
+
 async function refresh() {
   const sessions = await api("GET", "/v1/sessions");
-  if (!sessions.some((s) => s.id === current)) current = (sessions.find((s) => s.status !== "stopped") || sessions[0] || { id: "" }).id;
+  if (!sessions.some((s) => s.id === current)) enter((sessions.find((s) => s.status !== "stopped") || sessions[0] || { id: "" }).id);
   $("sessions").replaceChildren(...sessions.map((s) =>
     new Option(s.id.slice(0, 8) + " · " + STATE[s.status] + (s.waiting ? " · 승인 " + s.waiting : ""), s.id, false, s.id === current)));
   $("app").hidden = !current;
@@ -274,18 +285,21 @@ async function refresh() {
 }
 
 async function chat(text) {
-  talk.push({ role: "user", text });
+  // held on to, because another session may be on the screen when the answer comes
+  const { said, lines } = talkOf(current);
+  said.push({ role: "user", text });
   const reply = el("p", {});
-  $("chat").append(el("p", { className: "mine", textContent: text }), reply);
+  lines.push(el("p", { className: "mine", textContent: text }), reply);
+  $("chat").replaceChildren(...lines);
   let failed = "대답이 중간에 끊겼습니다.";
-  await listen(await request("POST", here("/chat"), { messages: talk.slice(-50) }), (type, event) => {
+  await listen(await request("POST", here("/chat"), { messages: said.slice(-50) }), (type, event) => {
     if (type === "token") reply.textContent += event.text;
     if (type === "done") failed = "";
     if (type === "refused") failed = WHY[event.code] || "지금은 대화할 수 없습니다.";
     if (type === "failed") failed = "모델이 대답하지 못했습니다. (" + event.reason + ")";
   });
-  if (!failed) return void talk.push({ role: "assistant", text: reply.textContent.slice(0, 20000) });
-  talk.pop();
+  if (!failed) return void said.push({ role: "assistant", text: reply.textContent.slice(0, 20000) });
+  said.pop();
   throw new Error(failed);
 }
 
@@ -332,8 +346,8 @@ $("hosts").onsubmit = (event) => {
   const hosts = event.target.hosts.value.split("\\n").map((line) => line.trim()).filter(Boolean);
   run(async () => { draw(await api("POST", here("/egress"), { hosts })); say("접속 허용 목록을 저장했습니다."); });
 };
-$("sessions").onchange =(event) => { current = event.target.value; talk = []; $("chat").replaceChildren(); run(refresh); };
-$("new").onclick = () => run(async () => { current = (await api("POST", "/v1/sessions", {})).session.id; await refresh(); });
+$("sessions").onchange =(event) => { enter(event.target.value); run(refresh); };
+$("new").onclick = () => run(async () => { enter((await api("POST", "/v1/sessions", {})).session.id); await refresh(); });
 for (const what of ["pause", "resume", "stop"]) {
   $(what).onclick = () => {
     if (what === "stop" && !confirm("세션을 종료하면 다시 시작할 수 없습니다. 종료할까요?")) return;
