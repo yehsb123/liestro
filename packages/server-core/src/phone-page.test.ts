@@ -40,6 +40,8 @@ async function openPage(answer: (request: string, body: any, credential: string)
     if (request === "GET /v1/sessions") return { body: sessions.map(session) };
     if (request === "POST /v1/sessions") return sessions.push("two"), { body: { session: session("two") } };
     if (/^GET \/v1\/sessions\/\w+$/.test(request)) return { body: { session: session("x"), approvals: [], tasks: [] } };
+    if (request === "GET /v1/connections") return { body: { gmail: { available: false, connected: false } } };
+    if (request === "GET /v1/presence") return { body: null };
     if (request.endsWith("/egress")) return { body: { hosts: [], connections: [] } };
     return { body: request === "GET /v1/push" ? { publicKey: null } : [] };
   };

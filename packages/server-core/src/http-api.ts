@@ -8,15 +8,17 @@ import { runAgents, type Planner } from "./agents";
 import { streamChat, type ChatModel } from "./chat-stream";
 import type { RefusalCode } from "./commands";
 import { approvalFor } from "./approval";
+import { verifyAuditChain } from "./audit-chain";
 import type { DesktopSharing } from "./desktop-share";
 import { DeviceName, deviceKey, devicesOf, noteDevice, type DeviceStore } from "./devices";
 import { Sha256 } from "./digest";
 import { callerFault, dispatch, openSession, recordRefusal } from "./dispatch";
 import type { EgressLog } from "./egress-policy";
+import { GMAIL_ORIGIN, GMAIL_REF, SignInAnswer, type GoogleSignIn } from "./google-sign-in";
 import { isVerifiedOwner, type Authenticated, type SignedIdentity } from "./identity";
 import type { NoticeHub } from "./notifications";
+import type { ExportLine } from "./owner-data";
 import { PAIRING_TTL_MS, type Pairings } from "./pairing";
-import type { Passkeys } from "./passkeys";
 import { phoneFiles, phonePage } from "./phone-page";
 import type { SessionStore } from "./ports";
 import { PRESENCE_TTL_MS, createPresenceChallenges, type ConfirmPresence } from "./presence";
@@ -27,6 +29,7 @@ import { spacesOf } from "./space-server";
 import { SessionState, isFinished, type Actor, type ServerSession, type TaskStatus } from "./state";
 import type { IceServer } from "./desktop-network";
 import { PushEndpoint, type WebPush } from "./web-push";
+import type { DeviceKeys } from "./webauthn";
 
 const MAX_BODY = 1_000_000;
 const HEARTBEAT_MS = 15_000;
@@ -104,8 +107,16 @@ export type ApiDeps = {
   revoke: (subject: unknown, by: Actor) => Promise<RevocationResult>;
   /** Asked before every approval and before a new device is let in. Without it both are refused. */
   confirmPresence?: ConfirmPresence;
-  /** lets a device enrol its lock right after it was paired; without it no device is offered that */
-  passkeys?: Pick<Passkeys, "rpId" | "invite" | "enrol" | "forget">;
+  /** Where devices register the key that `confirmPresence` checks. Without it the page offers no lock. */
+  deviceKeys?: Pick<DeviceKeys, "of" | "register" | "remove">;
+  /** without it Gmail can only be used with an access token somebody saves by hand */
+  google?: Pick<GoogleSignIn, "start" | "finish">;
+  /** Everything about one person at once. Without it a person can neither take it along nor have it erased here. */
+  data?: {
+    export(ownerId: string): AsyncIterable<ExportLine>;
+    /** false when something is left, which the server goes on with by itself */
+    erase(ownerId: string, byDeviceId: string | undefined): Promise<boolean>;
+  };
   /** without it a notice reaches an open page only, and the page offers nothing else */
   push?: WebPush;
   /** the relays a viewer of a desktop may use; without it, direct connections only */
@@ -156,6 +167,9 @@ function refusal(code: RefusalCode): Reply {
   return { status: STATUS[told] ?? 409, body: { code: told } };
 }
 
+const DATA_OFF: Reply = { status: 409, body: { code: "data_off" } };
+const GOOGLE_OFF: Reply = { status: 409, body: { code: "google_off" } };
+
 class BadRequest extends Error {
   constructor(readonly status: number) {
     super("the request cannot be read");
@@ -184,7 +198,10 @@ const NewSession = z.object({ sessionId: Identifier.optional(), autonomyLevel: A
 const NewTask = z.object({ taskId: Identifier.optional(), action: z.unknown(), reasonSummary: z.string().optional() }).strict();
 const NewSecret = SecretInfo.omit({ ownerId: true, createdAt: true }).extend({ value: z.string().min(1).max(4_000) }).strict();
 const Approve = z.object({ digest: Sha256.optional(), assertion: z.unknown() }).strict();
-const NewDevice = z.object({ challenge: Sha256.optional(), assertion: z.unknown() }).strict();
+const Unlocked = z.object({ challenge: Sha256.optional(), assertion: z.unknown() }).strict();
+/** What a person unlocks their device for, when it is not an approval. A yes to one is none to another. */
+const Purpose = z.enum(["key", "export", "erase"]);
+const NewKey = z.object({ challenge: Sha256, response: z.unknown() }).strict();
 const Pair = z.object({ code: z.string(), name: DeviceName.optional() }).strict();
 
 type Call = {
@@ -209,7 +226,8 @@ type Handler = (call: Call, a: string, b: string) => Promise<Reply | undefined>;
 export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) => void {
   const files = phoneFiles(deps.assetUrl);
   const { sessions, clock, kick, schedules, secrets, sharing, pairings, devices, notices } = deps;
-  const challenges = createPresenceChallenges(clock);
+  const newChallenges = () => createPresenceChallenges(clock);
+  const challenges = { device: newChallenges(), key: newChallenges(), export: newChallenges(), erase: newChallenges() };
   const contextOf = ({ actor }: Call) => ({ now: clock(), actor });
 
   const owned = async ({ actor }: Call, sessionId: string): Promise<SessionState | undefined> => {
@@ -231,6 +249,12 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
   /** Only a plain yes counts, and without anybody to ask there is none. */
   const present = async (actor: Actor, assertion: unknown, challenge: string): Promise<boolean> =>
     deps.confirmPresence !== undefined && (await deps.confirmPresence(actor, assertion, challenge)) === true;
+  /** The same for something that has no digest: the challenge has to be the one this device got for it. */
+  const presentFor = async (call: Call, purpose: "device" | "export" | "erase"): Promise<boolean> => {
+    const { challenge, assertion } = await call.body(Unlocked);
+    if (challenge === undefined || !challenges[purpose].take(call.actor, challenge)) return false;
+    return present(call.actor, assertion, challenge);
+  };
 
   /**
    * A yes to one question. The digest in the request has to be that of the question that is open, the
@@ -286,7 +310,13 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const { hosts } = await call.body(z.object({ hosts: z.unknown() }).strict());
       return send(call, id, { type: "session.set_hosts", hosts });
     },
-    "GET /v1/sessions/:a/audit":(call, id) => withOwned(call, id, async () => ok(await sessions.listAudit(id))),
+    "GET /v1/sessions/:a/audit": (call, id) => withOwned(call, id, async () => ok(await sessions.listAudit(id))),
+    /** Whether the records still follow from one another. Someone who wrote all of them anew is not found out by this. */
+    "GET /v1/sessions/:a/audit/check": (call, id) =>
+      withOwned(call, id, async () => {
+        const check = verifyAuditChain(id, await sessions.listAuditChain(id));
+        return ok(check.ok ? { ok: true, records: check.head.seq } : { ok: false, reason: check.reason, seq: check.seq });
+      }),
 
     "POST /v1/sessions/:a/tasks": async (call, id) => {
       const { taskId = randomUUID(), action, reasonSummary = "The owner asked for this." } = await call.body(NewTask);
@@ -372,11 +402,9 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     "GET /v1/devices": async ({ actor }) => ok(await devicesOf(devices, actor, clock())),
     // a new device has no digest to unlock for, so it gets something to use once
     "POST /v1/devices/challenge": async ({ actor }) =>
-      deps.confirmPresence ? ok({ challenge: challenges.issue(actor), expiresInMs: PRESENCE_TTL_MS }) : refusal("presence_required"),
+      deps.confirmPresence ? ok({ challenge: challenges.device.issue(actor), expiresInMs: PRESENCE_TTL_MS }) : refusal("presence_required"),
     "POST /v1/devices": async (call) => {
-      const { challenge, assertion } = await call.body(NewDevice);
-      const asked = challenge !== undefined && challenges.take(call.actor, challenge);
-      if (!asked || !(await present(call.actor, assertion, challenge))) return refusal("presence_required");
+      if (!(await presentFor(call, "device"))) return refusal("presence_required");
       // unlocking takes as long as the person does, and the device may have been cut off in the meantime
       const cutOff = await callerFault(contextOf(call), "");
       if (cutOff) return refusal(cutOff);
@@ -389,20 +417,6 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       }
       return { status: 201, body: { code, expiresInMs: PAIRING_TTL_MS } };
     },
-    // the credential says which device it is, and the invitation inside says that it was paired just now
-    "POST /v1/devices/lock": async (call) => {
-      const registration = await call.body(z.unknown());
-      const { id: ownerId, deviceId } = call.actor;
-      const enrolled = deviceId !== undefined && (await deps.passkeys?.enrol({ ownerId, deviceId }, registration)) === true;
-      if (!enrolled) return { status: 403, body: { code: "lock_refused" } };
-      // it may have been cut off, and its lock forgotten, before this one was saved
-      const fault = await callerFault(contextOf(call), "");
-      if (fault) {
-        await deps.passkeys?.forget({ ownerId, deviceId });
-        return refusal(fault);
-      }
-      return { status: 201, body: {} };
-    },
     "POST /v1/devices/:a/revoke": async ({ actor }, deviceId) => {
       const result = await deps.revoke({ kind: "device", userId: actor.id, deviceId }, actor);
       if (!result.ok) return refusal(result.code);
@@ -411,8 +425,70 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       await devices.delete(deviceKey(actor.id, deviceId)).catch(() => deps.say("a withdrawn device is still on the list"));
       // if this fails, it is removed when the next push asks about the device
       await deps.push?.unsubscribe(actor.id, deviceId).catch(() => undefined);
-      await deps.passkeys?.forget({ ownerId: actor.id, deviceId }).catch(() => deps.say("the lock of a withdrawn device is still kept"));
+      // a key without its device opens nothing
+      await deps.deviceKeys?.remove(actor.id, deviceId).catch(() => deps.say("the key of a withdrawn device is still kept"));
       return ok({ sessions: result.sessions, pending: result.pending });
+    },
+
+    /** null when this server cannot check a device's lock */
+    "GET /v1/presence": async ({ actor }) => ok((await deps.deviceKeys?.of(actor)) ?? null),
+    "POST /v1/presence/challenge": async (call) => {
+      const { for: purpose } = await call.body(z.object({ for: Purpose }).strict());
+      if (purpose !== "key" && !deps.data) return DATA_OFF;
+      if (!(purpose === "key" ? deps.deviceKeys : deps.confirmPresence)) return refusal("presence_required");
+      return ok({ challenge: challenges[purpose].issue(call.actor), expiresInMs: PRESENCE_TTL_MS });
+    },
+    "POST /v1/presence": async (call) => {
+      const { challenge, response } = await call.body(NewKey);
+      const registered = challenges.key.take(call.actor, challenge) && (await deps.deviceKeys?.register(call.actor, response, challenge));
+      if (!registered) return { status: 403, body: { code: "key_refused" } };
+      // it may have been cut off, and its key removed, before this one was saved
+      const fault = await callerFault(contextOf(call), "");
+      if (fault) {
+        if (call.actor.deviceId !== undefined) await deps.deviceKeys?.remove(call.actor.id, call.actor.deviceId);
+        return refusal(fault);
+      }
+      return { status: 201, body: {} };
+    },
+
+    "GET /v1/connections": async ({ actor }) => {
+      const connected = (await secrets.list(actor.id, actor)).some((s) => s.ref === GMAIL_REF && s.origins.includes(GMAIL_ORIGIN));
+      return ok({ gmail: { available: deps.google !== undefined, connected } });
+    },
+    "POST /v1/connections/gmail": async ({ actor }) => (deps.google ? ok({ url: deps.google.start(actor) }) : GOOGLE_OFF),
+    /** The page brings back what Google put into its address. It counts only for the device that began. */
+    "POST /v1/connections/gmail/finish": async (call) => {
+      const answer = await call.body(SignInAnswer);
+      if (!deps.google) return GOOGLE_OFF;
+      const value = await deps.google.finish(call.actor, answer);
+      if (!value) return { status: 403, body: { code: "sign_in_refused" } };
+      const scope = { tools: ["connector"], actions: ["connector.call" as const] };
+      await secrets.store({ ref: GMAIL_REF, origins: [GMAIL_ORIGIN], scope, ownerId: call.actor.id, value }, call.actor);
+      return { status: 201, body: {} };
+    },
+
+    /** One JSON value per line. An export that broke off has no last line that says so, and no good end either. */
+    "POST /v1/export": async (call) => {
+      if (!deps.data) return DATA_OFF;
+      if (!(await presentFor(call, "export"))) return refusal("presence_required");
+      const { res, left, actor } = call;
+      const about = { "content-type": "application/x-ndjson; charset=utf-8", "content-disposition": 'attachment; filename="liestro-export.ndjson"' };
+      res.writeHead(200, { ...HEADERS, "cache-control": "no-store, no-transform", ...about });
+      for await (const line of deps.data.export(actor.id)) {
+        if (left.aborted) return undefined;
+        if (!res.write(`${JSON.stringify(line)}\n`)) await once(res, "drain", { signal: left }).catch(() => undefined);
+      }
+      res.end();
+      return undefined;
+    },
+    "POST /v1/erase": async (call) => {
+      if (!deps.data) return DATA_OFF;
+      if (!(await presentFor(call, "erase"))) return refusal("presence_required");
+      const { actor } = call;
+      // a code that is still open would let a device in again
+      for (const { deviceId } of await devicesOf(devices, actor, clock())) pairings.withdraw(actor.id, deviceId);
+      if (actor.deviceId !== undefined) pairings.withdraw(actor.id, actor.deviceId);
+      return ok({ done: await deps.data.erase(actor.id, actor.deviceId) });
     },
 
     "GET /v1/push": async () => ok({ publicKey: deps.push?.publicKey ?? null }),
@@ -487,10 +563,7 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       if (!credential || deviceId === undefined) return { status: 403, body: { code: "pairing_refused" } };
       // before it is let in, so that there is no device its owner cannot see
       await noteDevice(devices, { ownerId: credential.claims.id, deviceId, ...(name ? { name } : {}) }, clock());
-      const { passkeys } = deps;
-      // here and nowhere else, so that a credential alone never leads to one
-      const lock = passkeys && { challenge: passkeys.invite({ ownerId: credential.claims.id, deviceId }), rpId: passkeys.rpId };
-      return { status: 201, body: { credential: encodeCredential(credential), deviceId, ...(lock ? { lock } : {}) } };
+      return { status: 201, body: { credential: encodeCredential(credential), deviceId } };
     }
 
     const who = await deps.authenticate(credentialIn(req));

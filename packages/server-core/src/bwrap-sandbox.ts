@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID, type KeyObject } from "node:crypto";
 import { chmod, chown, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import type { Duplex } from "node:stream";
+import type { Duplex, Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { sameAction, type ServerActionKind } from "./actions";
@@ -10,6 +10,7 @@ import { CgroupLimits, SystemdLimits, type WorkerLimits } from "./bwrap-limits";
 import { seccompFilter } from "./bwrap-seccomp";
 import {
   COMMAND_FD,
+  FONT_SETTINGS,
   INFO_FD,
   SECCOMP_FD,
   bwrapArgs,
@@ -76,14 +77,27 @@ type WorkerRecord = z.infer<typeof WorkerRecord>;
 class UnreadableRecord extends Error {}
 
 type Ended = { code: number | null; stdout: string; stderr: string };
-type StartedWorker = {
+export type StartedWorker = {
   pid: number;
   /** Hand over the one command it was waiting for. */
   run(argv: readonly string[], options: { input?: string; timeoutMs: number }): Promise<Ended>;
+  /**
+   * The same for a command that is talked to while it runs. Listen to `output` right away: what it
+   * prints is not collected, and nothing limits how much that is or how long it takes but `remove`.
+   */
+  talk(argv: readonly string[]): { input: Writable; output: Readable };
 };
-/** What can be started here. The others have Chromium or a screen in them. */
+/** What `openWorker` starts. A browser is started by `BwrapBrowserWorkers`, and nothing starts a screen. */
 type BwrapProfile = "code" | "memory" | "connector";
 export type OpenWorker = { spec: WorkerSpec; identity: WorkerIdentity; worker: StartedWorker; isolation: IsolationProof };
+
+type TheSystem = {
+  paths: SystemPath[];
+  image: string;
+  filter: Buffer;
+  /** for a browser, which sees one path more and has a filter of its own */
+  browser: { paths: SystemPath[]; filter: Buffer };
+};
 
 /** What bubblewrap says when the machine lets it make namespaces and then do nothing in them. */
 const NAMESPACES_REFUSED = /RTM_NEWADDR|setting up uid map|No permissions to creat/;
@@ -103,7 +117,7 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 export class BwrapSandboxHost implements SandboxHost {
   private readonly limits: WorkerLimits;
   private readonly asRoot = process.getuid?.() === 0;
-  private system?: Promise<{ paths: SystemPath[]; image: string; filter: Buffer }>;
+  private system?: Promise<TheSystem>;
 
   constructor(readonly deps: BwrapDeps) {
     this.limits = deps.limits ?? (this.asRoot ? new CgroupLimits() : new SystemdLimits());
@@ -147,7 +161,7 @@ export class BwrapSandboxHost implements SandboxHost {
 
   /** What the kernel says right now about how a waiting worker differs from its spec. */
   async faults(pid: number, spec: WorkerSpec): Promise<string[]> {
-    const { paths } = await this.theSystem();
+    const { paths } = await this.shownTo(spec);
     try {
       return workerFaults(await this.observe(pid, spec), spec, paths, this.hostUid(spec));
     } catch (error) {
@@ -226,19 +240,33 @@ export class BwrapSandboxHost implements SandboxHost {
    * What stands in for an image. The digest names the bubblewrap version, the filter, the release
    * of the host's system and the paths that are shown. It does not cover the files in those paths.
    */
-  private theSystem(): Promise<{ paths: SystemPath[]; image: string; filter: Buffer }> {
+  private theSystem(): Promise<TheSystem> {
     this.system ??= (async () => {
       const filter = seccompFilter();
-      if (process.platform !== "linux" || !filter) throw new SandboxUnavailable(`no worker for ${process.platform} ${process.arch}`);
+      const chromiumFilter = seccompFilter(process.arch, "chromium");
+      if (process.platform !== "linux" || !filter || !chromiumFilter) throw new SandboxUnavailable(`no worker for ${process.platform} ${process.arch}`);
       const { stdout } = await promisify(execFile)(this.deps.bin ?? "bwrap", ["--version"]).catch((error: unknown) => {
         throw new SandboxUnavailable(`bubblewrap could not be started: ${messageOf(error)}`);
       });
       const paths = await systemPaths();
       const release = await readFile("/etc/os-release", "utf8").catch(() => "");
-      const digest = digestOf("liestro.bwrap.system.v1", { version: stdout.trim(), release, paths, filter: filter.toString("hex") });
-      return { paths, filter, image: `bwrap.local/system@sha256:${digest}` };
+      const fonts = await lstat(FONT_SETTINGS).then((entry) => entry.isDirectory(), () => false);
+      const browser = { paths: fonts ? [...paths, { path: FONT_SETTINGS }] : paths, filter: chromiumFilter };
+      const filters = [filter, chromiumFilter].map((bytes) => bytes.toString("hex"));
+      const digest = digestOf("liestro.bwrap.system.v1", { version: stdout.trim(), release, paths, fonts, filters });
+      return { paths, filter, browser, image: `bwrap.local/system@sha256:${digest}` };
     })();
     return this.system;
+  }
+
+  private async shownTo(spec: WorkerSpec): Promise<{ paths: SystemPath[]; filter: Buffer }> {
+    const system = await this.theSystem();
+    return spec.profile === "browser" ? system.browser : system;
+  }
+
+  /** What to put into a spec as its image, for whoever makes one without `openWorker`. */
+  async image(): Promise<string> {
+    return (await this.theSystem()).image;
   }
 
   private async specFor(sessionId: string, profile: BwrapProfile = "code", ownerId?: string): Promise<WorkerSpec> {
@@ -246,7 +274,8 @@ export class BwrapSandboxHost implements SandboxHost {
     return workerSpec({ profile, image, sessionId, ownerId });
   }
 
-  private async startIsolated(workerId: string, spec: WorkerSpec): Promise<StartedWorker> {
+  /** Start a worker that waits, and look at it. When this rejects, `remove` has to be called all the same. */
+  async startIsolated(workerId: string, spec: WorkerSpec): Promise<StartedWorker> {
     const worker = await this.start(workerId, spec);
     const faults = await this.faults(worker.pid, spec);
     if (faults.length > 0) throw new SandboxUnavailable(`the worker is not isolated: ${faults.join(", ")}`);
@@ -279,11 +308,11 @@ export class BwrapSandboxHost implements SandboxHost {
   }
 
   private async start(workerId: string, spec: WorkerSpec): Promise<StartedWorker> {
-    const { paths, filter } = await this.theSystem();
+    const { paths, filter } = await this.shownTo(spec);
     if (this.hostUid(spec) === 0) throw new SandboxUnavailable("a worker would be root to the host");
     await this.prepareDirectories(spec, paths);
 
-    const args = bwrapArgs(spec, paths, (volume) => this.directoryOf(volume));
+    const args = bwrapArgs(spec, paths, (volume) => this.directoryOf(volume), spec.profile === "browser");
     const [command = "", ...rest] = this.limits.wrap(workerId, spec, [this.deps.bin ?? "bwrap", ...args]);
     const passed = PASSED_ON.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []));
     const child = spawn(command, rest, {
@@ -293,7 +322,7 @@ export class BwrapSandboxHost implements SandboxHost {
       // this also drops the groups root is in
       ...(this.asRoot ? { uid: spec.uid, gid: spec.uid } : {}),
     });
-    const { ended, info, stop } = follow(child);
+    const { ended, info, stop, letGo } = follow(child);
     pipesOf(child)[SECCOMP_FD]?.end(filter);
 
     try {
@@ -301,11 +330,19 @@ export class BwrapSandboxHost implements SandboxHost {
       const processes = [child.pid!, pid];
       await this.limits.adopt(workerId, spec, processes);
       await this.writeRecord(workerId, processes);
+      const command = (argv: readonly string[]) => pipesOf(child)[COMMAND_FD]?.end(argv.map((word) => `${word}\0`).join(""));
       return {
         pid,
+        talk: (argv) => {
+          const { stdin, stdout } = child;
+          if (!stdin || !stdout) throw new SandboxUnavailable("the worker has no input or no output");
+          letGo();
+          command(argv);
+          return { input: stdin, output: stdout };
+        },
         run: async (argv, { input = "", timeoutMs }) => {
           const timer = setTimeout(stop, timeoutMs);
-          pipesOf(child)[COMMAND_FD]?.end(argv.map((word) => `${word}\0`).join(""));
+          command(argv);
           child.stdin?.end(input);
           return ended.finally(() => clearTimeout(timer));
         },
@@ -419,7 +456,13 @@ async function startOf(pid: number): Promise<string | undefined> {
 const pipesOf = (child: ChildProcess) => child.stdio as unknown as readonly (Duplex | null | undefined)[];
 
 /** Collect what a worker prints, and end it when that gets too much. */
-function follow(child: ChildProcess): { ended: Promise<Ended>; info: () => string; stop: () => void } {
+function follow(child: ChildProcess): {
+  ended: Promise<Ended>;
+  info: () => string;
+  stop: () => void;
+  /** leave what it prints to somebody else from now on */
+  letGo: () => void;
+} {
   const out: Buffer[] = [];
   const err: Buffer[] = [];
   let info = "";
@@ -442,7 +485,8 @@ function follow(child: ChildProcess): { ended: Promise<Ended>; info: () => strin
     });
   });
   ended.catch(() => undefined); // whoever waits for it is told as well
-  child.stdout?.on("data", collect(out));
+  const collectOutput = collect(out);
+  child.stdout?.on("data", collectOutput);
   child.stderr?.on("data", collect(err));
   // a process that ends early closes its pipes; its exit code says the rest
   const pipes = pipesOf(child);
@@ -450,7 +494,7 @@ function follow(child: ChildProcess): { ended: Promise<Ended>; info: () => strin
   pipes[INFO_FD]?.on("data", (chunk: Buffer) => void (info += chunk.toString("utf8")));
   // nothing comes back on these two, and "close" waits until they were read to their end
   for (const fd of [COMMAND_FD, SECCOMP_FD]) pipes[fd]?.resume();
-  return { ended, info: () => info, stop };
+  return { ended, info: () => info, stop, letGo: () => void child.stdout?.off("data", collectOutput) };
 }
 
 /** One worker for one task. It is ended when the task is over, however that went. */

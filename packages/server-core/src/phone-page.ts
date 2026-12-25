@@ -49,7 +49,7 @@ export function phonePage(nonce: string, files: StaticFiles): string {
 <header><h1>Liestro</h1><select id="sessions" aria-label="세션"></select><button id="new">새 세션</button></header>
 <p id="message" role="status"></p>
 <form id="join" hidden><label>등록 주소나 코드 <input name="code" required autocomplete="off"></label><button>이 기기 등록</button></form>
-<form id="lock" hidden><p>이 기기로 승인하려면 화면 잠금(지문, 얼굴, PIN)을 등록하세요. 등록은 기기를 추가한 뒤 2분 안에 한 번만 할 수 있습니다.</p><button>화면 잠금 등록</button></form>
+<section id="enrol" hidden><p>이 기기에서 승인하려면 화면 잠금을 등록하세요. 기기를 추가한 뒤 10분 안에만 할 수 있습니다.</p><button id="lock">화면 잠금 등록</button></section>
 <main id="app" hidden>
   <section><h2 id="status"></h2>
     <div class="row"><button id="pause">일시정지</button><button id="resume">다시 시작</button><button id="stop" class="risky">세션 종료</button>
@@ -65,6 +65,7 @@ export function phonePage(nonce: string, files: StaticFiles): string {
   <section><h2>예약</h2><div id="schedules"></div>
     <form id="direct"><label>작업 데이터(JSON) <textarea name="action" required>{"kind":"memory.search","query":""}</textarea></label>
     <label>매일 실행할 시각 (비우면 지금 한 번) <input name="time" type="time"></label><button>넣기</button></form></section>
+  <section><h2>Gmail</h2><div class="row"><span id="gmail"></span><button id="signin" hidden>Gmail 로그인</button></div></section>
   <section><h2>자격증명</h2><div id="secrets"></div>
     <form id="secret"><label>이름 <input name="ref" required></label>
     <label>보낼 곳 <input name="origin" required placeholder="https://api.anthropic.com"></label>
@@ -74,7 +75,10 @@ export function phonePage(nonce: string, files: StaticFiles): string {
   <section><h2>접속 허용 목록</h2>
     <form id="hosts"><label>이 세션의 브라우저와 데스크톱이 접속할 수 있는 사이트 (한 줄에 하나, 비우면 모두 막음) <textarea name="hosts" placeholder="example.com&#10;*.example.com"></textarea></label><button>저장</button></form>
     <details><summary>연결 기록</summary><div class="card"><pre id="connections"></pre></div></details></section>
+  <section><h2>감사 기록</h2><div class="row"><button id="audit">기록 보기</button><button id="check">기록이 바뀌지 않았는지 확인</button></div><div id="records"></div></section>
   <section><h2>기기</h2><div id="devices"></div><div class="row"><button id="pair">기기 추가</button><button id="push" hidden>알림 켜기</button><button id="quiet" hidden>알림 끄기</button><button id="forget" class="risky">이 기기 끊기</button></div><p id="code"></p></section>
+  <section><h2>내 데이터</h2><p><small>내보낸 파일에는 세션, 파일, 기억, 기록이 암호화되지 않은 채로 들어 있습니다. 자격증명의 값은 들어 있지 않습니다.</small></p>
+    <div class="row"><button id="export">모두 내보내기</button><button id="erase" class="risky">모두 삭제</button></div></section>
 </main>
 <dialog id="output"><pre></pre><form method="dialog"><button>닫기</button></form></dialog>
 <script nonce="${nonce}">${SCRIPT}</script>
@@ -120,8 +124,8 @@ self.addEventListener("notificationclick", (event) => {
 const SCRIPT = `
 "use strict";
 const $ = (id) => document.getElementById(id);
-const KEY = "liestro.credential", DEVICE = "liestro.device", LOCK = "liestro.lock";
-let current = "", reading, pushKey, invitation;
+const KEY = "liestro.credential", DEVICE = "liestro.device";
+let current = "", reading, pushKey, lock = null;
 const say = (text) => { $("message").textContent = text; };
 const RISK = { read: "읽기", safe_write: "저장", external_effect: "외부에 영향", destructive: "되돌릴 수 없음" };
 const STATE = { awaiting_approval: "승인 대기", queued: "대기 중", running: "실행 중", succeeded: "완료", failed: "실패", cancelled: "취소함",
@@ -130,9 +134,15 @@ const WHY = { unauthenticated: "기기를 다시 등록하세요.", identity_exp
   approval_expired: "승인 시간이 지났습니다. 작업을 다시 요청하세요.", sandbox_unavailable: "이 서버에는 아직 이 기능을 실행할 곳이 없습니다.",
   session_stopped: "종료된 세션입니다.", session_not_ready: "세션이 멈춰 있습니다. 다시 시작한 뒤 시도하세요.", invalid_command: "입력한 내용을 확인하세요.",
   pairing_refused: "등록 코드가 틀렸거나 시간이 지났습니다.", presence_required: "본인 확인이 되지 않아 거절했습니다. 이 서버에 본인 확인이 준비돼 있는지 확인하세요.",
-  lock_refused: "화면 잠금을 등록하지 못했습니다. 새 등록 주소를 만들어 이 기기를 다시 추가하세요.",
   approval_mismatch: "요청 내용이 화면과 달라졌습니다. 새로 고친 뒤 다시 확인하세요.", approval_not_pending: "이미 처리된 요청입니다.",
-  resource_busy: "브라우저나 데스크톱을 다른 작업이 쓰고 있습니다. 잠시 뒤 다시 시도하세요." };
+  resource_busy: "브라우저나 데스크톱을 다른 작업이 쓰고 있습니다. 잠시 뒤 다시 시도하세요.",
+  key_refused: "화면 잠금을 등록하지 못했습니다. 기기를 추가한 지 10분이 지났으면 기기를 끊고 다시 추가하세요.",
+  data_off: "이 서버에서는 전체 내보내기와 삭제를 쓸 수 없습니다.", google_off: "이 서버에는 Gmail 로그인이 설정돼 있지 않습니다.",
+  sign_in_refused: "Gmail 로그인이 끝나지 않았습니다. 요청한 권한을 모두 허용했는지 확인하고 다시 시도하세요." };
+const KIND = { "session.created": "세션 만듦", "session.status_changed": "세션 상태 바뀜", "session.autonomy_changed": "자율 단계 바뀜",
+  "session.hosts_changed": "접속 허용 목록 바뀜", "task.submitted": "작업 요청", "task.status_changed": "작업 상태 바뀜", "task.lost": "작업 결과를 알 수 없음",
+  "approval.requested": "승인 요청", "approval.status_changed": "승인 상태 바뀜", "access.revoked": "접근 권한 거둠", "desktop.share": "데스크톱 공유", "command.refused": "거절한 명령" };
+const WHO = { user: "사람", agent: "에이전트", system: "서버" };
 const OUTCOME = { allowed: "허용함", malformed: "주소 오류", port: "막은 포트", private: "사설 주소", not_allowed: "허용 안 됨", unresolved: "주소를 찾지 못함" };
 
 function el(tag, props, ...children) {
@@ -161,10 +171,45 @@ async function request(method, path, body, signal) {
 /** Without a good credential nothing else on the page works, and a new code is the only way back in. */
 function askToJoin() {
   $("join").hidden = false;
-  $("app").hidden = $("lock").hidden = true;
+  $("app").hidden = $("enrol").hidden = true;
 }
 const api = async (method, path, body) => (await request(method, path, body)).json();
 const here = (rest) => "/v1/sessions/" + encodeURIComponent(current) + (rest || "");
+
+const encode = (buffer) => btoa(Array.from(new Uint8Array(buffer), (b) => String.fromCharCode(b)).join("")).replace(/[+]/g, "-").replace(/[/]/g, "_").replace(/=/g, "");
+const decode = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const fromHex = (hex) => Uint8Array.from(hex.match(/../g), (pair) => parseInt(pair, 16));
+
+/** Has the person unlock this device for one challenge. For an approval that is the digest of the question. */
+async function unlock(challenge) {
+  if (!lock || !navigator.credentials) throw new Error("이 서버나 브라우저에서는 화면 잠금으로 본인 확인을 할 수 없습니다.");
+  if (!lock.credentialId) throw new Error(lock.canRegister ? "먼저 위에서 화면 잠금을 등록하세요." : "이 기기에는 등록된 화면 잠금이 없습니다. 기기를 끊고 다시 추가하세요.");
+  const { response } = await navigator.credentials.get({ publicKey: { challenge: fromHex(challenge), rpId: lock.rpId, userVerification: "required",
+    allowCredentials: [{ type: "public-key", id: decode(lock.credentialId) }] } }).catch(() => { throw new Error("본인 확인을 마치지 않았습니다."); });
+  return { clientDataJSON: encode(response.clientDataJSON), authenticatorData: encode(response.authenticatorData), signature: encode(response.signature) };
+}
+/** The same for something that has no digest: the server makes up a challenge for it. */
+async function unlockFor(purpose) {
+  const { challenge } = await api("POST", "/v1/presence/challenge", { for: purpose });
+  return { challenge, assertion: await unlock(challenge) };
+}
+async function prepareLock() {
+  lock = await api("GET", "/v1/presence");
+  $("enrol").hidden = !lock || !lock.canRegister;
+}
+$("lock").onclick = () => run(async () => {
+  if (!navigator.credentials) throw new Error("이 브라우저에서는 화면 잠금을 등록할 수 없습니다.");
+  const { challenge } = await api("POST", "/v1/presence/challenge", { for: "key" });
+  const { response } = await navigator.credentials.create({ publicKey: { challenge: fromHex(challenge), rp: { id: lock.rpId, name: "Liestro" },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: "Liestro", displayName: "Liestro" },
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], attestation: "none",
+    authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "discouraged", userVerification: "required" } } })
+    .catch(() => { throw new Error("화면 잠금 등록을 마치지 않았습니다."); });
+  await api("POST", "/v1/presence", { challenge, response: { clientDataJSON: encode(response.clientDataJSON),
+    authenticatorData: encode(response.getAuthenticatorData()), publicKey: encode(response.getPublicKey()) } });
+  await prepareLock();
+  say("이제 이 기기의 화면 잠금으로 승인할 수 있습니다.");
+});
 
 /** Reads server-sent events from a request, because EventSource cannot send the credential. */
 async function listen(res, on) {
@@ -182,42 +227,10 @@ async function listen(res, on) {
   }
 }
 
-const bytesOf = (hex) => Uint8Array.from(hex.match(/../g), (pair) => parseInt(pair, 16));
-const packed = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/[+]/g, "-").replace(/[/]/g, "_").replace(/=/g, "");
-const unpacked = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-/** The browser's own words for a prompt that was closed are in English and say little. */
-const prompted = (asking) => asking.catch((error) => {
-  throw new Error("화면 잠금을 확인하지 못했습니다. 창을 닫았거나 시간이 지났으면 다시 누르세요. (" + error.name + ")");
-});
-/** Has this device unlocked for exactly this value, which is what the server checks the answer against. */
-async function unlocked(challenge) {
-  const held = JSON.parse(localStorage.getItem(LOCK) || "null");
-  if (!held && !$("lock").hidden) throw new Error("먼저 바로 아래에서 이 기기의 화면 잠금을 등록하세요.");
-  if (!held) throw new Error("이 기기에는 등록된 화면 잠금이 없습니다. 새 등록 주소를 만들어 이 기기를 다시 추가하세요.");
-  const { response } = await prompted(navigator.credentials.get({ publicKey: { challenge: bytesOf(challenge), rpId: held.rpId,
-    allowCredentials: [{ type: "public-key", id: unpacked(held.id), transports: ["internal"] }], userVerification: "required", timeout: 60000 } }));
-  return { id: held.id, clientDataJSON: packed(response.clientDataJSON), authenticatorData: packed(response.authenticatorData), signature: packed(response.signature) };
-}
-$("lock").onsubmit = (event) => {
-  event.preventDefault();
-  run(async () => {
-    if (!window.PublicKeyCredential) throw new Error("이 브라우저에서는 화면 잠금을 등록할 수 없습니다.");
-    const { challenge, rpId } = invitation;
-    // the id is the device's and not the person's: one person's keys may be synced, and a second key with the same id replaces the first
-    const user = { id: new TextEncoder().encode(localStorage.getItem(DEVICE)), name: "Liestro", displayName: "Liestro" };
-    const made = await prompted(navigator.credentials.create({ publicKey: { challenge: bytesOf(challenge), rp: { id: rpId, name: "Liestro" }, user,
-      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], attestation: "none", timeout: 60000,
-      authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "discouraged", userVerification: "required" } } }));
-    await api("POST", "/v1/devices/lock", { clientDataJSON: packed(made.response.clientDataJSON), authenticatorData: packed(made.response.getAuthenticatorData()) });
-    $("lock").hidden = true;
-    localStorage.setItem(LOCK, JSON.stringify({ id: packed(made.rawId), rpId }));
-    say("화면 잠금을 등록했습니다. 승인할 때마다 화면 잠금을 확인합니다.");
-  });
-};
-
 const card = (title, action, ...rest) =>
   el("div", { className: "card" }, el("strong", { textContent: title }), el("pre", { textContent: JSON.stringify(action, null, 1) }), ...rest);
 const answer = (taskId, what, body) => async () => { draw(await api("POST", here("/tasks/" + encodeURIComponent(taskId) + "/" + what), body || {})); };
+const approve = (a) => async () => { await answer(a.taskId, "approve", { digest: a.digest, assertion: await unlock(a.digest) })(); };
 
 function draw(view) {
   $("status").textContent = "세션 " + STATE[view.session.status];
@@ -225,7 +238,7 @@ function draw(view) {
   $("approvals").replaceChildren(...view.approvals.map((a) => card(
     a.reasonSummary, a.action,
     el("p", { textContent: "위험도: " + RISK[a.risk] + " · 요청: " + a.askedBy + " · " + new Date(a.expiresAt).toLocaleTimeString() + "까지" }),
-    el("div", { className: "row" }, button("승인", async () => answer(a.taskId, "approve", { digest: a.digest, assertion: await unlocked(a.digest) })(), a.risk !== "read"), button("거절", answer(a.taskId, "reject"))),
+    el("div", { className: "row" }, button("승인", approve(a), a.risk !== "read"), button("거절", answer(a.taskId, "reject"))),
   )));
   if (!view.approvals.length) $("approvals").textContent = "기다리는 요청이 없습니다.";
   $("tasks").replaceChildren(...view.tasks.map((t) => {
@@ -251,6 +264,7 @@ function talkOf(id) {
 function enter(id) {
   current = id;
   $("chat").replaceChildren(...talkOf(id).lines);
+  $("records").replaceChildren();
 }
 
 async function refresh() {
@@ -260,10 +274,13 @@ async function refresh() {
     new Option(s.id.slice(0, 8) + " · " + STATE[s.status] + (s.waiting ? " · 승인 " + s.waiting : ""), s.id, false, s.id === current)));
   $("app").hidden = !current;
   if (!current) return say("새 세션을 만들면 시작할 수 있습니다.");
-  const [view, spaces, schedules, secrets, devices, egress] = await Promise.all([
+  const [view, spaces, schedules, secrets, devices, egress, connections] = await Promise.all([
     api("GET", here()), api("GET", here("/spaces")), api("GET", "/v1/schedules"), api("GET", "/v1/secrets"),
-    api("GET", "/v1/devices"), api("GET", here("/egress"))]);
+    api("GET", "/v1/devices"), api("GET", here("/egress")), api("GET", "/v1/connections")]);
   draw(view);
+  const { available, connected } = connections.gmail;
+  $("gmail").textContent = connected ? "연결돼 있습니다. 끊으려면 아래 자격증명에서 gmail을 삭제하세요." : available ? "연결돼 있지 않습니다." : "이 서버에는 Gmail 로그인이 설정돼 있지 않습니다.";
+  $("signin").hidden = !available;
   const when = (time) => new Date(time).toLocaleString();
   $("devices").replaceChildren(...devices.map((d) => el("div", { className: "card row" },
     el("span", { textContent: (d.name || "이름 없는 기기") + (d.current ? " (이 기기)" : "") + (d.expired ? " · 만료됨" : "") + " · 등록 " + when(d.pairedAt) + " · 마지막 연결 " + when(d.renewedAt) }),
@@ -352,6 +369,52 @@ $("hosts").onsubmit = (event) => {
 };
 $("sessions").onchange =(event) => { enter(event.target.value); run(refresh); };
 $("new").onclick = () => run(async () => { enter((await api("POST", "/v1/sessions", {})).session.id); await refresh(); });
+$("signin").onclick = () => run(async () => { location.href = (await api("POST", "/v1/connections/gmail", {})).url; });
+
+/** The newest records first, a hundred at a time. */
+$("audit").onclick = () => run(async () => {
+  const records = (await api("GET", here("/audit"))).reverse();
+  const more = () => {
+    const next = records.splice(0, 100).map(({ at, kind, detail: { seq, actor, ...rest } }) => card(
+      seq + " · " + (KIND[kind] || kind) + " · " + new Date(at).toLocaleString() + " · " + (WHO[actor.kind] || actor.kind) + " " + actor.id, rest));
+    if (records.length) {
+      const rest = button("이전 기록 더 보기", async () => { rest.remove(); more(); });
+      next.push(rest);
+    }
+    $("records").append(...next);
+  };
+  $("records").replaceChildren();
+  more();
+});
+$("check").onclick = () => run(async () => {
+  const check = await api("GET", here("/audit/check"));
+  say(check.ok ? "기록 " + check.records + "개가 빠짐없이 이어집니다." : check.seq + "번째 기록부터 이어지지 않습니다. 누군가 기록을 바꿨을 수 있습니다. (" + check.reason + ")");
+});
+$("export").onclick = () => run(async () => {
+  const proof = await unlockFor("export");
+  say("모으는 중입니다. 양이 많으면 오래 걸립니다.");
+  const file = await (await request("POST", "/v1/export", proof)).blob();
+  const last = (await file.text()).trimEnd().split("\\n").pop();
+  const { end, items, skipped } = JSON.parse(last);
+  if (!end) throw new Error("내보내기가 중간에 끊겼습니다. 다시 시도하세요.");
+  const href = URL.createObjectURL(file);
+  el("a", { href, download: "liestro-export.ndjson" }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 60000);
+  say(items + "개를 내보냈습니다." + (skipped.length ? " 읽지 못해 빠진 것이 " + skipped.length + "개 있습니다. 파일의 마지막 줄에 이름이 있습니다." : ""));
+});
+$("erase").onclick = () => {
+  if (!confirm("모든 세션, 파일, 기억, 자격증명, 예약, 기록을 지우고 모든 기기를 끊습니다. 되돌릴 수 없습니다. 지울까요?")) return;
+  run(async () => {
+    const proof = await unlockFor("erase");
+    say("실행 중인 작업을 멈추고 지우는 중입니다.");
+    const { done } = await api("POST", "/v1/erase", proof);
+    const held = await subscribed().catch(() => null);
+    if (held) await held.unsubscribe().catch(() => undefined);
+    localStorage.clear();
+    alert(done ? "모두 지웠습니다." : "모든 기기를 끊는 중이거나 끊었고, 남은 것은 서버가 이어서 지웁니다.");
+    location.reload();
+  });
+};
 for (const what of ["pause", "resume", "stop"]) {
   $(what).onclick = () => {
     if (what === "stop" && !confirm("세션을 종료하면 다시 시작할 수 없습니다. 종료할까요?")) return;
@@ -361,7 +424,7 @@ for (const what of ["pause", "resume", "stop"]) {
 $("level").onchange = (event) => run(async () => draw(await api("POST", here("/autonomy"), { level: Number(event.target.value) })));
 $("pair").onclick = () => run(async () => {
   const { challenge } = await api("POST", "/v1/devices/challenge", {});
-  const { code } = await api("POST", "/v1/devices", { challenge, assertion: await unlocked(challenge) });
+  const { code } = await api("POST", "/v1/devices", { challenge, assertion: await unlock(challenge) });
   $("code").textContent = "10분 안에 새 기기에서 여세요: " + location.origin + "/#pair=" + code;
 });
 $("forget").onclick = () => {
@@ -405,7 +468,6 @@ $("quiet").onclick = () => run(async () => {
 $("join").onsubmit = (event) => {
   event.preventDefault();
   const code = event.target.code.value.split("#pair=").pop().trim();
-  // without a reload, which would lose the invitation to enrol the lock
   run(async () => { await pair(code); $("join").hidden = true; await start(); });
 };
 /** The name is only there for its owner to tell their devices apart. */
@@ -413,10 +475,6 @@ async function pair(code) {
   const kind = /iPhone|iPad|Android|Windows|Macintosh|Linux/.exec(navigator.userAgent);
   const paired = await api("POST", "/v1/pair", { code, name: kind ? kind[0] : "Browser" });
   keep(paired);
-  // it belonged to the device this browser was before
-  localStorage.removeItem(LOCK);
-  invitation = paired.lock;
-  $("lock").hidden = !invitation;
 }
 
 function keep({ credential, deviceId }) { localStorage.setItem(KEY, credential); localStorage.setItem(DEVICE, deviceId); }
@@ -439,16 +497,24 @@ async function follow() {
 
 run(async () => {
   const code = /^#pair=(.+)$/.exec(location.hash);
-  if (code) {
-    history.replaceState(null, "", "/");
-    await pair(code[1]);
-  }
+  // what Google sends a person back with; it is good once and only for this device
+  const back = new URLSearchParams(location.search);
+  if (code || location.search) history.replaceState(null, "", "/");
+  if (code) await pair(code[1]);
   if (!localStorage.getItem(KEY)) {
     // an app on the home screen has a storage of its own and is not opened by an address
     askToJoin();
     return say("등록된 기기가 아닙니다. 서버나 다른 기기에서 만든 등록 주소를 넣으세요.");
   }
   await start();
+  if (!back.get("state")) return;
+  let signedIn = WHY.sign_in_refused;
+  if (back.get("code")) {
+    signedIn = await api("POST", "/v1/connections/gmail/finish", { state: back.get("state"), code: back.get("code") })
+      .then(() => "Gmail을 연결했습니다.", (error) => error.message);
+  }
+  await refresh();
+  say(signedIn);
 });
 
 /** Also run when a page that was open is paired again, and then these two are still going. */
@@ -456,7 +522,7 @@ let renewing, following;
 async function start() {
   await renew();
   renewing ??= setInterval(() => run(renew), 6 * 60 * 60 * 1000);
-  await refresh();
+  await Promise.all([prepareLock(), refresh()]);
   following ??= follow();
   await preparePush();
 }

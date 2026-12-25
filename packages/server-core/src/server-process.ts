@@ -21,6 +21,8 @@ const DEFAULT_RECONCILE_MS = 60_000;
 /** Together less than the ten seconds a container has between SIGTERM and SIGKILL. */
 const DEFAULT_DRAIN_MS = 4_000;
 const DEFAULT_CLOSE_MS = 4_000;
+/** Longer than a heartbeat, which is when a runner notices that its task was cancelled. */
+const DEFAULT_SETTLE_MS = 45_000;
 
 export type ServerDeps = {
   preference: SandboxPreference;
@@ -30,10 +32,13 @@ export type ServerDeps = {
   tools: readonly SandboxTool[];
   /** without it every browser task is refused */
   browsers?: BrowserHost;
+  /** The sandbox whose workers the browsers are, as for `connectors`. */
+  browserSandbox?: SandboxKind;
   /** without it, or without `secrets`, every call to a service outside is refused */
   connectors?: {
     host: ConnectorHost;
     saveOutput: ConnectorDeps["saveOutput"];
+    tokenFor?: ConnectorDeps["tokenFor"];
     /**
      * The sandbox whose workers these are. With another one chosen every call is refused, because
      * that one could not clear away what is left of them.
@@ -59,6 +64,8 @@ export type RunningServer = {
   readonly sandbox: SandboxKind;
   /** Run one queued task in a worker of its own. */
   run(sessionId: string, taskId: string): Promise<DispatchResult>;
+  /** Resolves when no task of these sessions has a worker any more, and rejects when that takes too long. */
+  settled(sessionIds: readonly string[], timeoutMs?: number): Promise<void>;
   /**
    * Take on nothing new, let running tasks finish for a moment, then end their workers. Rejects
    * when some would not go; the next server to start clears those away.
@@ -104,13 +111,15 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * server left behind could not be cleared away. The way in from outside is `createApiHandler`.
  */
 export async function startServer(deps: ServerDeps): Promise<RunningServer> {
-  const { sessions, ledger, tools, browsers, secrets, locks = new SurfaceLocks(), clock, say } = deps;
+  const { sessions, ledger, tools, secrets, locks = new SurfaceLocks(), clock, say } = deps;
   const { reconcileEveryMs = DEFAULT_RECONCILE_MS, drainMs = DEFAULT_DRAIN_MS, closeMs = DEFAULT_CLOSE_MS } = deps;
 
   const { kind: sandbox, host, passedOver } = await selectSandbox(deps.preference, deps.candidates);
   for (const { kind, reason } of passedOver) say(`${kind} was passed over: ${reason}`);
   const outside = deps.connectors?.sandbox === undefined || deps.connectors.sandbox === sandbox ? deps.connectors : undefined;
   if (deps.connectors && !outside) say(`calls to services outside are refused: they need ${deps.connectors.sandbox}`);
+  const browsers = deps.browserSandbox === undefined || deps.browserSandbox === sandbox ? deps.browsers : undefined;
+  if (deps.browsers && !browsers) say(`browser tasks are refused: they need ${deps.browserSandbox}`);
 
   const named = new Set<string>();
   const cleanUp = async (): Promise<string[]> => {
@@ -145,6 +154,7 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
   /** The tasks being run, each with the workers it has opened. */
   const jobs = new Map<Promise<DispatchResult>, Worker[]>();
   const quiet = withoutRepeats(sessions);
+  const sessionOf = new WeakMap<Promise<DispatchResult>, string>();
 
   const carryOut = async (sessionId: string, taskId: string, hold: Hold): Promise<DispatchResult> => {
     let release: (() => void) | undefined;
@@ -165,9 +175,9 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
         return await runInBrowser(quiet, held, sessionId, taskId, { ...run, authority: host.deps.authority }, secrets);
       }
       if (outside && secrets && action?.kind === "connector.call") {
-        const { host: from, saveOutput } = outside;
+        const { host: from, saveOutput, tokenFor } = outside;
         const connectors: ConnectorHost = { open: (id) => hold(from.open(id)) };
-        const calls: ConnectorDeps = { connectors, secrets, saveOutput };
+        const calls: ConnectorDeps = { connectors, secrets, saveOutput, tokenFor };
         return await runConnector(quiet, calls, sessionId, taskId, { ...run, authority: host.deps.authority });
       }
       const tool = action && tools.find((t) => t.handles.includes(action.kind));
@@ -217,8 +227,13 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
         return worker;
       });
       jobs.set(job, workers);
+      sessionOf.set(job, sessionId);
       void job.finally(() => jobs.delete(job));
       return job;
+    },
+    settled: async (sessionIds, timeoutMs = DEFAULT_SETTLE_MS) => {
+      const theirs = [...jobs.keys()].filter((job) => sessionIds.includes(sessionOf.get(job) ?? ""));
+      if (!(await inTime(timeoutMs, Promise.all(theirs)))) throw new Error("a task of these sessions is still running");
     },
     stop: () => (stopped ??= shutDown()),
   };

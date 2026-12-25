@@ -15,6 +15,8 @@ export const DataArea = z.enum([
   "task_output",
   "deletion_ledger",
   "devices",
+  "push",
+  "schedules",
   "egress_log",
 ]);
 export type DataArea = z.infer<typeof DataArea>;
@@ -42,7 +44,12 @@ export const DATA_AREAS: Record<DataArea, AreaRule> = {
   task_output: { owner: "user", writer: "executor", zone: "work", backup: true, export: "content" },
   // kept apart from backups: restoring an old copy of it would bring deleted data back
   deletion_ledger: { owner: "server", writer: "lifecycle", zone: "control", backup: false, export: "content" },
-  // names and times, and the public key of each lock. On a new machine every device is added again, so an old list would be wrong
+  // names and times, and next to them the public key each device registered. On a new machine every device
+  // is added again, so an old list would be wrong
   devices: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
+  // whoever knows the address can push to the device
+  push: { owner: "user", writer: "api", zone: "control", backup: false, export: "none" },
+  // a restored session is stopped, and nothing can run in one
+  schedules: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
   egress_log: { owner: "server", writer: "proxy", zone: "control", backup: false, export: "content" },
 };

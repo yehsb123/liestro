@@ -44,7 +44,7 @@ sudo install -d -m 711 /var/lib/liestro
 sudo node scripts/liestro-init.mjs /etc/liestro/server.env /var/lib/liestro
 ```
 
-상태 폴더의 경로가 39바이트보다 길면 Gmail과 GitHub 호출이 거절됩니다.
+상태 폴더의 경로가 39바이트보다 길면 Gmail과 GitHub 호출, 서버 브라우저가 거절됩니다.
 
 `server.env` 에 `DATABASE_URL` 과 `LIESTRO_PAIR_OWNER` 를 적고 시작합니다.
 
@@ -59,12 +59,57 @@ sudo journalctl -u liestro -n 20
 
 1. 로그에 나온 주소를 10분 안에 추가할 기기에서 엽니다. 폰에서 열려면 먼저 [`CDN_AND_PROXY.md`](CDN_AND_PROXY.md)
    대로 주소를 정해야 합니다.
-2. 연결이 되면 2분 안에 화면의 잠금 등록 버튼을 누르고, `LIESTRO_PAIR_OWNER` 를 비운 뒤 다시 시작합니다.
-   승인과 다른 기기 추가에는 등록한 잠금이 필요합니다. 잠금 확인은 https 주소나 `http://localhost` 에서만
-   동작합니다.
-3. GitHub를 쓰려면 화면에서 용도를 "Gmail, GitHub 연결"로 골라 토큰을 저장합니다. 출처는 GitHub이
-   `https://api.github.com`, Gmail이 `https://gmail.googleapis.com` 입니다. Gmail은 로그인 절차가 없어서 직접
-   발급한 액세스 토큰만 쓸 수 있고, 이 토큰은 보통 1시간이면 만료됩니다.
+2. 화면 위쪽의 "화면 잠금 등록"을 누릅니다. 기기를 추가한 뒤 10분 안에만 됩니다. 승인, 기기 추가, 전체
+   내보내기와 삭제는 이 잠금으로 본인 확인을 합니다. 10분이 지났거나 이 기능이 생기기 전에 추가한 기기는 끊고
+   다시 추가합니다.
+3. `LIESTRO_PAIR_OWNER` 를 비우고 다시 시작합니다. 다음 기기부터는 "기기 추가"로 넣습니다.
+4. GitHub를 쓰려면 화면에서 용도를 "Gmail, GitHub 연결"로 골라 토큰을 저장합니다. 출처는
+   `https://api.github.com` 입니다.
+
+화면 잠금은 주소가 이름이 있는 `https` 이거나 `localhost` 일 때만 됩니다. `http://127.0.0.1:8790` 이나
+`https://10.0.0.5` 같은 IP 주소에서는 브라우저가 지원하지 않아 승인이 모두 거절됩니다. `LIESTRO_PUBLIC_URL` 을
+나중에 다른 이름으로 바꾸면 등록한 잠금을 쓸 수 없으므로 기기를 다시 추가해야 합니다.
+
+## 서버 브라우저
+
+`server.env` 의 `LIESTRO_CHROMIUM` 에 Chromium의 위치를 적으면 켜집니다. bubblewrap으로 Worker를 띄우는 서버에서만
+됩니다.
+
+```bash
+sudo apt-get install chromium   # 데비안
+# server.env
+LIESTRO_CHROMIUM=/usr/bin/chromium
+```
+
+- Chromium은 `/usr` 아래에 있어야 합니다. 우분투의 `chromium` 은 snap이고 Google Chrome은 `/opt` 에 설치되므로
+  그대로는 쓸 수 없습니다.
+- 서버는 시작할 때 Worker 안에서 Chromium을 한 번 띄워 봅니다. 실패하면 로그에 `browser tasks are refused` 와
+  이유를 적고 브라우저 없이 시작합니다.
+- `cannot make its own sandbox` 라고 나오면 Worker 안에서 사용자 네임스페이스를 한 번 더 만들지 못하는
+  장비입니다. AppArmor가 막는 경우가 많습니다. `--no-sandbox` 로 우회하는 설정은 없습니다.
+- 접속할 사이트는 화면의 "접속 허용 목록"에 세션마다 적습니다. 처음에는 비어 있어 모두 막힙니다.
+- 작업마다 브라우저를 새로 띄우므로 입력칸에 쓴 글은 다음 작업까지 남지 않습니다. 이름, 비밀번호, 누르기를 따로
+  시키는 방식으로는 대부분의 사이트에 로그인할 수 없습니다.
+
+## Gmail 로그인
+
+Google Cloud 콘솔에서 직접 만든 OAuth 클라이언트가 필요합니다.
+
+1. Gmail API를 켜고, 동의 화면에 `gmail.readonly` 와 `gmail.send` 권한을 넣습니다.
+2. "웹 애플리케이션" 클라이언트를 만들고 리디렉션 주소에 `LIESTRO_PUBLIC_URL` 뒤에 `/` 를 붙인 값을 적습니다.
+   예: `https://liestro.example/`
+3. `server.env` 에 `LIESTRO_GOOGLE_CLIENT_ID` 와 `LIESTRO_GOOGLE_CLIENT_SECRET` 을 적고 다시 시작합니다.
+4. 화면에서 "Gmail 로그인"을 누릅니다. 작업에서 쓰는 자격증명 이름은 `gmail` 입니다.
+
+- 게시하지 않은 테스트 상태의 클라이언트는 Google이 7일 뒤에 로그인을 끊습니다. 이때는 다시 로그인합니다.
+- 홈 화면에 추가한 앱에서는 Google을 거친 뒤 일반 브라우저로 돌아올 수 있습니다. 그 브라우저도 등록한 기기가
+  아니면 로그인이 끝나지 않으니, 등록한 브라우저에서 로그인합니다.
+
+## 전체 내보내기와 삭제
+
+화면 맨 아래의 "내 데이터"에 있습니다. bubblewrap으로 Worker를 띄우는 서버에서만 됩니다. 내보낸 파일은 암호화되지
+않습니다. 삭제하면 모든 기기가 끊기고, 다시 쓰려면 `LIESTRO_PAIR_OWNER` 로 기기를 추가합니다. 이미 만들어 둔 백업
+파일은 직접 지워야 합니다.
 
 ## 백업
 

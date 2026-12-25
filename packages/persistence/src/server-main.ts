@@ -2,10 +2,15 @@ import { createSecretKey, randomUUID, type KeyObject } from "node:crypto";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { envNumber } from "@particle/contracts";
 import {
+  BwrapBrowserWorkers,
   BwrapConnectorHost,
   BwrapSandboxHost,
   ChatModelConfig,
+  ChromiumHost,
+  DeletionLedgers,
   DesktopSharing,
+  DeviceKeyRecord,
+  DeviceKeys,
   DeviceRecord,
   DockerCli,
   DockerSandboxHost,
@@ -13,11 +18,13 @@ import {
   EncryptedSecretBroker,
   ExecutionAuthority,
   FileSecretVault,
+  GoogleSignIn,
   JsonFiles,
   MockPlanner,
   ModelPlanner,
   OutputFiles,
-  PasskeyRecord,
+  OwnerErasure,
+  PendingErasure,
   PushContact,
   PushSubscriptionRecord,
   SandboxPreference,
@@ -31,15 +38,16 @@ import {
   checkFront,
   codeCheckTool,
   createApiHandler,
+  createBrowserLauncher,
   createNoticeHub,
   createPairings,
-  createPasskeys,
   createSpaceHandler,
   createTaskPump,
   dockerCandidate,
+  exportOwner,
   fileTool,
   memoryTool,
-  passkeySite,
+  presenceAddress,
   revokeAccess,
   runDueSchedules,
   signIdentity,
@@ -55,6 +63,7 @@ import {
   withPush,
   type Actor,
   type IdentityClaims,
+  type OwnerPlaces,
   type RunningTask,
 } from "@particle/server-core";
 import { connect } from "./pg";
@@ -66,13 +75,13 @@ import { stateFolders } from "./state-folders";
  * and decides nothing. Anything missing or malformed ends it before it touches the database.
  *
  * It listens on two ports of loopback: one for the phone and its API, and one for Spaces, which must
- * never share an origin with it. There is no browser or desktop worker to give it yet, and calls to
- * services outside need bubblewrap. What it has no worker for is refused and stays in the queue until
- * its approval lapses.
+ * never share an origin with it. There is no desktop worker to give it yet. A browser, calls to services
+ * outside, and a person's export and erasure need bubblewrap. What it has no worker for is refused and
+ * stays in the queue until its approval lapses.
  *
- * A yes and a new device need the lock of a device that is already in. The first one is added with
- * `LIESTRO_PAIR_OWNER`, by whoever runs the machine. Where browsers offer no WebAuthn, on a bare IP
- * address or without TLS, nobody's lock can be checked and both are refused.
+ * An approval needs a device that is unlocked for it, which browsers offer only on https or `localhost`.
+ * On any other address it approves nothing. The first device comes in by `LIESTRO_PAIR_OWNER`, for
+ * whoever runs the machine.
  */
 
 const SWEEP_MS = 30_000;
@@ -144,6 +153,16 @@ function readRelay(): { urls: string[]; secret: KeyObject } | undefined {
   return { urls: [url], secret: createSecretKey(Buffer.from(secret, "utf8")) };
 }
 
+/** The client Google gave whoever runs this server. Gmail's sign-in is off without it. */
+function readGoogle(): { clientId: string; clientSecret: string } | undefined {
+  const [clientId, clientSecret] = [given("LIESTRO_GOOGLE_CLIENT_ID"), given("LIESTRO_GOOGLE_CLIENT_SECRET")];
+  if (!clientId && !clientSecret) return undefined;
+  if (!clientId || !clientSecret) throw new Error("LIESTRO_GOOGLE_CLIENT_ID and LIESTRO_GOOGLE_CLIENT_SECRET go together");
+  return { clientId, clientSecret };
+}
+
+const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 function listen(handler: RequestListener, host: string, port: number): Promise<Server> {
   return new Promise((resolve, reject) => {
     const server = createServer(handler);
@@ -171,7 +190,7 @@ async function main(): Promise<void> {
   const httpHost = given("LIESTRO_HTTP_HOST") ?? "127.0.0.1";
   const httpPort = envNumber(process.env.LIESTRO_HTTP_PORT, 8790, "LIESTRO_HTTP_PORT", 1, 65_535);
   const spacePort = envNumber(process.env.LIESTRO_SPACE_PORT, 8791, "LIESTRO_SPACE_PORT", 1, 65_535);
-  // by name, because browsers offer no WebAuthn on a bare IP address and every approval needs it
+  // by its name, because a browser offers no device lock on an IP address
   const publicUrl = readOrigin("LIESTRO_PUBLIC_URL", `http://localhost:${httpPort}`);
   const spaceUrl = readOrigin("LIESTRO_SPACE_URL", `http://127.0.0.1:${spacePort}`);
   if (publicUrl === spaceUrl) throw new Error("LIESTRO_SPACE_URL has to be another origin than LIESTRO_PUBLIC_URL");
@@ -182,6 +201,10 @@ async function main(): Promise<void> {
   if (front.errors.length > 0) throw new Error(front.errors.join("; "));
   for (const warning of front.warnings) say(`check the setup: ${warning}`);
   const pairFor = given("LIESTRO_PAIR_OWNER");
+  const address = presenceAddress(publicUrl);
+  if (!address) say("approvals are refused: a device's lock needs LIESTRO_PUBLIC_URL to be https with a name, or localhost");
+  const googleClient = readGoogle();
+  const chromium = given("LIESTRO_CHROMIUM");
 
   const { sql } = connect(databaseUrl);
   /** what has to be ended again, the last one first */
@@ -196,18 +219,20 @@ async function main(): Promise<void> {
     await ensureServerSchema(sql);
     const ledger = new PgGrantLedger(sql);
     const clock = () => new Date().toISOString();
+    const pushStore = new JsonFiles<PushSubscriptionRecord>(folders.push, PushSubscriptionRecord);
     const push =
       pushSetup &&
       new WebPush({
         ...pushSetup,
-        store: new JsonFiles<PushSubscriptionRecord>(folders.push, PushSubscriptionRecord),
+        store: pushStore,
         isWithdrawn: (subjects) => ledger.isRevoked(subjects.map(subjectKey)),
         clock,
         say,
       });
     if (push) endings.push(() => push.close());
     const notices = push ? withPush(createNoticeHub(), push) : createNoticeHub();
-    const sessions = withNotices(new PgSessionStore(sql), notices);
+    const stored = new PgSessionStore(sql);
+    const sessions = withNotices(stored, notices);
 
     const vouch = (credential: unknown) => {
       const isRevoked = (_credentialId: string, subjects: readonly string[]) => ledger.isRevoked(subjects);
@@ -237,14 +262,19 @@ async function main(): Promise<void> {
     const readOutput = (sessionId: string, outputRef: string) => outputsOf(sessionId).read(outputRef);
 
     const authority = new ExecutionAuthority({ grantKey: keys.grant, isolationKey: keys.isolation, ledger, sessions, clock });
+    const vault = new FileSecretVault(folders.secrets);
     const secrets = new EncryptedSecretBroker({
-      vault: new FileSecretVault(folders.secrets),
+      vault,
       keys: { currentId: "vault-1", get: (id) => (id === "vault-1" ? keys.vault : undefined) },
       sessions,
       clock,
       authority,
     });
     const schedules = new JsonFiles<Schedule>(folders.schedules, Schedule);
+    const devices = new JsonFiles<DeviceRecord>(folders.devices, DeviceRecord);
+    const keyStore = new JsonFiles<DeviceKeyRecord>(folders.deviceKeys, DeviceKeyRecord);
+    const deviceKeys = address && new DeviceKeys({ store: keyStore, devices, address, clock });
+    const google = googleClient && new GoogleSignIn({ ...googleClient, redirectUri: `${publicUrl}/`, clock });
 
     const shared = {
       installationId,
@@ -262,10 +292,32 @@ async function main(): Promise<void> {
     const canCall = await connectorHost.check().then(
       () => true,
       (error: unknown) => {
-        say(`calls to services outside are refused: ${error instanceof Error ? error.message : String(error)}`);
+        say(`calls to services outside are refused: ${reasonOf(error)}`);
         return false;
       },
     );
+    const browserHost = async (path: string): Promise<ChromiumHost | undefined> => {
+      try {
+        const workers = new BwrapBrowserWorkers({ host: bubblewrap, chromium: path, sessions, log: egress });
+        await workers.check();
+        return new ChromiumHost({
+          launcher: createBrowserLauncher({ workers }),
+          image: await bubblewrap.image(),
+          // the form `bubblewrap` finds and ends again when this server is gone
+          nextWorkerId: () => `b-${randomUUID()}`,
+          isolationKey: keys.isolation,
+          authority,
+          identityFor,
+          clock,
+          saveOutput: async (text, sessionId) => (text === "" ? undefined : outputsOf(sessionId).save(text)),
+        });
+      } catch (error) {
+        say(`browser tasks are refused: ${reasonOf(error)}`);
+        return undefined;
+      }
+    };
+    const browsers = chromium ? await browserHost(chromium) : undefined;
+    if (!chromium) say("browser tasks are refused: LIESTRO_CHROMIUM is not set");
     const locks = new SurfaceLocks();
     const server = await startServer({
       preference,
@@ -274,7 +326,11 @@ async function main(): Promise<void> {
         ...(image ? [dockerCandidate(new DockerSandboxHost({ ...shared, docker: new DockerCli(), image }))] : []),
         bwrapCandidate(bubblewrap),
       ],
-      connectors: canCall ? { host: connectorHost, saveOutput: shared.saveOutput, sandbox: "bwrap" } : undefined,
+      browsers,
+      browserSandbox: "bwrap",
+      connectors: canCall
+        ? { host: connectorHost, saveOutput: shared.saveOutput, tokenFor: google?.tokenFor, sandbox: "bwrap" }
+        : undefined,
       sessions,
       ledger,
       tools: [memoryTool, fileTool, codeCheckTool, spaceTool],
@@ -290,9 +346,39 @@ async function main(): Promise<void> {
     const sharing = new DesktopSharing({ store: sessions, system, clock, locks });
     endings.push(() => sharing.closeAll());
 
+    // with Docker the files are in volumes, where neither of these would find them
+    const places: OwnerPlaces | undefined =
+      server.sandbox === "bwrap"
+        ? {
+            sessions,
+            eraser: stored,
+            vault,
+            ledgers: new DeletionLedgers(folders.deletions),
+            erasures: new JsonFiles<PendingErasure>(folders.erasures, PendingErasure),
+            devices,
+            schedules,
+            deviceRecords: [pushStore, keyStore],
+            egress,
+            filesOf: folders.filesOf,
+            outputsOf: folders.outputsOf,
+            memoryOf: folders.memoryOf,
+            foldersOf: folders.foldersOf,
+            memoryFolderOf: folders.memoryFolderOf,
+            revoke: async (subject) => {
+              const by = await system();
+              return revokeAccess({ ledger, sessions, system: by, clock }, subject, by);
+            },
+            settled: async (sessionIds) => {
+              for (const sessionId of sessionIds) await sharing.close(sessionId);
+              await server.settled(sessionIds);
+            },
+            clock,
+          }
+        : undefined;
+    const erasure = places && new OwnerErasure(places);
+    if (!places) say("export and erasure of a person are refused: they need bwrap");
+
     const pairings = createPairings({ keys: keys.identity, clock });
-    const site = passkeySite(publicUrl);
-    const passkeys = site && createPasskeys({ site, store: new JsonFiles<PasskeyRecord>(folders.passkeys, PasskeyRecord), clock });
     const chatModel = (owner: Actor) => chatModelFor(model, secrets, owner);
     const api = createApiHandler({
       sessions,
@@ -307,9 +393,14 @@ async function main(): Promise<void> {
       secrets,
       sharing,
       pairings,
-      devices: new JsonFiles<DeviceRecord>(folders.devices, DeviceRecord),
-      confirmPresence: passkeys?.confirm,
-      passkeys,
+      devices,
+      deviceKeys,
+      confirmPresence: deviceKeys?.confirm,
+      google,
+      data: places && erasure && {
+        export: (ownerId) => exportOwner(places, ownerId),
+        erase: (ownerId, byDeviceId) => erasure.start(ownerId, byDeviceId),
+      },
       egress,
       notices,
       readOutput,
@@ -335,6 +426,8 @@ async function main(): Promise<void> {
       const failed = () => say("the sweep did not get through, trying again");
       await runDueSchedules({ store: sessions, schedules, agentFor, clock, submitted: pump.kick, say }).catch(failed);
       await sweepSessions({ sessions, system, clock, pump, say }).catch(failed);
+      const left = await erasure?.resume().catch(() => 1);
+      if (left) say(`erasures that are not finished, trying again: ${left}`);
       if (!stopping) timer = setTimeout(() => void (sweeping = sweep()), SWEEP_MS);
     };
     let sweeping = sweep();
@@ -346,9 +439,6 @@ async function main(): Promise<void> {
 
     stopOnSignals({ stop: endAll }, process, say);
     say(`ready on ${publicUrl}, workers run in ${server.sandbox}, answers come from ${model.provider}`);
-    if (!passkeys) {
-      say("approvals and adding a device from another one are refused: a device's lock can be checked only when LIESTRO_PUBLIC_URL is an https address with a host name, or http://localhost");
-    }
     // whoever sees this line can become the owner once, so it is printed only when asked for
     if (pairFor) say(`open within ten minutes on the device to add: ${publicUrl}/#pair=${pairings.offer(pairFor)}`);
   } catch (error) {
@@ -358,6 +448,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  say(`not started: ${error instanceof Error ? error.message : String(error)}`);
+  say(`not started: ${reasonOf(error)}`);
   process.exitCode = 1;
 });

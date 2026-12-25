@@ -18,6 +18,9 @@ export type SystemPath = { path: string; linkTo?: string };
 /** The certificates this machine trusts, where Debian and Ubuntu keep them. They are public. */
 export const CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
 
+/** How text is drawn on this machine. Chromium wants to know, and it is public. */
+export const FONT_SETTINGS = "/etc/fonts";
+
 /**
  * Whether a worker for this spec has nothing but a loopback. A connector does too, although its spec
  * says `proxy-only`: its way out is one socket in its own directory, see `BwrapConnectorHost`.
@@ -46,11 +49,21 @@ const WAIT_FOR_COMMAND =
 /**
  * The arguments that start a worker the way the spec says. Its root is empty except for what is
  * listed here, so the host's files, sockets and databases are not hidden in it: they are not there.
+ *
+ * `bySocket` is for whoever gives a browser its proxy as a socket in its directory; see
+ * `BwrapBrowserWorkers`. Without it a browser is refused, because it would have no way out at all.
  */
-export function bwrapArgs(spec: WorkerSpec, system: readonly SystemPath[], directoryOf: (volume: string) => string): string[] {
-  if (!isCutOff(spec) || spec.seccomp !== "default") {
+export function bwrapArgs(
+  spec: WorkerSpec,
+  system: readonly SystemPath[],
+  directoryOf: (volume: string) => string,
+  bySocket = false,
+): string[] {
+  const browser = bySocket && spec.profile === "browser";
+  if (!browser && (!isCutOff(spec) || spec.seccomp !== "default")) {
     throw new Error(`a ${spec.profile} worker cannot be started yet`);
   }
+  const home = spec.mounts.find((m) => m.type === "volume")?.target ?? "/tmp";
   return [
     "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup",
     "--uid", String(spec.uid), "--gid", String(spec.uid),
@@ -62,7 +75,7 @@ export function bwrapArgs(spec: WorkerSpec, system: readonly SystemPath[], direc
     "--new-session",
     "--clearenv",
     "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
-    "--setenv", "HOME", "/workspace",
+    "--setenv", "HOME", home,
     ...Object.entries(spec.env).flatMap(([key, value]) => ["--setenv", key, value]),
     ...system.flatMap(({ path, linkTo }) => (linkTo === undefined ? ["--ro-bind", path, path] : ["--symlink", linkTo, path])),
     "--proc", "/proc",
@@ -75,7 +88,7 @@ export function bwrapArgs(spec: WorkerSpec, system: readonly SystemPath[], direc
         : [m.readOnly ? "--ro-bind" : "--bind", directoryOf(m.volume), m.target],
     ),
     "--remount-ro", "/",
-    "--chdir", "/workspace",
+    "--chdir", home,
     "--info-fd", String(INFO_FD),
     "--seccomp", String(SECCOMP_FD),
     "--", SHELL, "--noprofile", "--norc", "-c", WAIT_FOR_COMMAND,
@@ -217,7 +230,8 @@ export function workerFaults(
       const ns = seen.namespaces[name];
       return ns !== undefined && ns.worker !== "" && ns.worker !== ns.host;
     }),
-    network: isCutOff(spec) && seen.interfaces.every((name) => NO_WAY_OUT.test(name)) && seen.routes === 0,
+    // a browser is started with a socket too, so it has to look the same from here
+    network: (isCutOff(spec) || spec.profile === "browser") && seen.interfaces.every((name) => NO_WAY_OUT.test(name)) && seen.routes === 0,
     mounts:
       mounts.every(expected) &&
       needed.every((target) => mounts.some((m) => m.target === target)) &&

@@ -5,7 +5,7 @@
  * mounts, modules, keys, bpf, io_uring and looking into other processes.
  */
 
-type Arch = { audit: number; clone: number; clone3: number; x32: boolean; refused: readonly number[] };
+type Arch = { audit: number; clone: number; clone3: number; unshare: number; chroot: number; x32: boolean; refused: readonly number[] };
 
 /** The same numbers on every architecture: io_uring, the new mount calls, pidfd_getfd, mount_setattr, quotactl_fd. */
 const REFUSED_EVERYWHERE = [425, 426, 427, 428, 429, 430, 431, 432, 433, 438, 442, 443];
@@ -15,6 +15,8 @@ const ARCHS: Partial<Record<string, Arch>> = {
     audit: 0xc000003e,
     clone: 56,
     clone3: 435,
+    unshare: 272,
+    chroot: 161,
     x32: true,
     refused: [
       101, // ptrace
@@ -31,6 +33,8 @@ const ARCHS: Partial<Record<string, Arch>> = {
     audit: 0xc00000b7,
     clone: 220,
     clone3: 435,
+    unshare: 97,
+    chroot: 51,
     x32: false,
     refused: [
       117, // ptrace
@@ -61,12 +65,23 @@ const ARCH_AT = 4;
 const FIRST_ARGUMENT_AT = 16;
 /** Every CLONE_NEW* flag clone takes. */
 const NEW_NAMESPACE = 0x7e020000;
+/** A user, a pid and a network namespace: what Chromium locks the processes of a page into. */
+const CHROMIUM_NAMESPACES = 0x70000000;
 const X32_BIT = 0x40000000;
 
-/** The filter as the kernel reads it, or undefined for an architecture there is none for. */
-export function seccompFilter(arch: string = process.arch): Buffer | undefined {
+/**
+ * The filter as the kernel reads it, or undefined for an architecture there is none for.
+ *
+ * `chromium` lets through what Chromium's own sandbox is made of, those three namespaces and chroot, and
+ * nothing else. That opens more of the kernel to the worker, and in return a page that takes over its
+ * process is still locked in. It must never be the filter of a worker that runs other people's code.
+ */
+export function seccompFilter(arch: string = process.arch, kind: "default" | "chromium" = "default"): Buffer | undefined {
   const target = ARCHS[arch];
   if (!target) return undefined;
+  const chromium = kind === "chromium";
+  const namespaces = chromium ? NEW_NAMESPACE - CHROMIUM_NAMESPACES : NEW_NAMESPACE;
+  const refused = target.refused.filter((number) => !chromium || (number !== target.unshare && number !== target.chroot));
   // code, how many to skip if true, how many to skip if false, value
   const program: [number, number, number, number][] = [
     [LOAD, 0, 0, ARCH_AT],
@@ -75,19 +90,22 @@ export function seccompFilter(arch: string = process.arch): Buffer | undefined {
     [LOAD, 0, 0, NUMBER_AT],
   ];
   if (target.x32) program.push([IF_AT_LEAST, 0, 1, X32_BIT], [RETURN, 0, 0, EPERM]);
-  for (const number of [...target.refused, ...REFUSED_EVERYWHERE]) {
+  for (const number of [...refused, ...REFUSED_EVERYWHERE]) {
     program.push([IF_EQUAL, 0, 1, number], [RETURN, 0, 0, EPERM]);
   }
-  program.push(
-    // its flags are behind a pointer, where a filter cannot look; libc goes back to clone
-    [IF_EQUAL, 0, 1, target.clone3],
-    [RETURN, 0, 0, ENOSYS],
-    [IF_EQUAL, 0, 3, target.clone],
-    [LOAD, 0, 0, FIRST_ARGUMENT_AT],
-    [IF_ANY_BIT, 0, 1, NEW_NAMESPACE],
-    [RETURN, 0, 0, EPERM],
-    [RETURN, 0, 0, ALLOW],
-  );
+  // its flags are behind a pointer, where a filter cannot look; libc goes back to clone
+  program.push([IF_EQUAL, 0, 1, target.clone3], [RETURN, 0, 0, ENOSYS]);
+  // both take their flags as the first argument
+  for (const number of chromium ? [target.unshare, target.clone] : [target.clone]) {
+    program.push(
+      [IF_EQUAL, 0, 4, number],
+      [LOAD, 0, 0, FIRST_ARGUMENT_AT],
+      [IF_ANY_BIT, 0, 1, namespaces],
+      [RETURN, 0, 0, EPERM],
+      [RETURN, 0, 0, ALLOW],
+    );
+  }
+  program.push([RETURN, 0, 0, ALLOW]);
 
   const bytes = Buffer.alloc(program.length * 8);
   program.forEach(([code, ifTrue, ifFalse, value], i) => {

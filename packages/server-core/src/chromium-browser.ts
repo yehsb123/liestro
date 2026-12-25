@@ -211,9 +211,12 @@ export type ChromiumHostDeps = {
   image: string;
   /**
    * Rejects unless this session's own egress proxy answers, and refuses a private address and a host that
-   * is not on the session's list. Asked before every start.
+   * is not on the session's list. Asked before every start. Only a launcher that makes a proxy for each
+   * worker, and tries it before Chromium starts, may do without: `BwrapBrowserWorkers` does.
    */
-  checkProxy: (sessionId: string) => Promise<void>;
+  checkProxy?: (sessionId: string) => Promise<void>;
+  /** the name of the next worker, in the form that what runs the workers can find again */
+  nextWorkerId?: () => string;
   isolationKey: KeyObject;
   authority: ExecutionAuthority;
   identityFor: (workerId: string, sessionId: string) => Promise<WorkerIdentity>;
@@ -229,9 +232,9 @@ export class ChromiumHost implements BrowserHost {
 
   async open(sessionId: string): Promise<OpenBrowser> {
     const { launcher, image, checkProxy, isolationKey, authority, identityFor, clock, saveOutput } = this.deps;
-    await checkProxy(sessionId);
+    await checkProxy?.(sessionId);
     const spec = workerSpec({ profile: "browser", image, sessionId });
-    const workerId = `c-${randomUUID()}`;
+    const workerId = this.deps.nextWorkerId?.() ?? `c-${randomUUID()}`;
     const launched = await launcher.launch({ sessionId, workerId, spec });
     try {
       if (canonicalJson(launched.observed ?? null) !== canonicalJson(spec)) {

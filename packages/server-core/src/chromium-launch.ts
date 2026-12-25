@@ -83,8 +83,8 @@ export interface LaunchedWorker {
 }
 
 /**
- * The one part of a real browser that is still to be written: a worker from an image with Playwright
- * and Chromium, joined only to the internal network of the egress proxy.
+ * What runs the worker: isolated, with Chromium in it, and with the session's egress proxy as its only
+ * way out. `BwrapBrowserWorkers` is one. There is none for Docker.
  */
 export interface BrowserWorkers {
   start(input: { sessionId: string; workerId: string; spec: WorkerSpec }): Promise<LaunchedWorker>;

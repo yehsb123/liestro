@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, rename, stat } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { IsoTimestamp, SessionId } from "@particle/contracts";
@@ -68,12 +68,31 @@ export class EgressLog {
     return written;
   }
 
-  /** The newest first. */
-  async list(sessionId: string): Promise<EgressRecord[]> {
+  /** The newest first, as many as a screen shows. */
+  list(sessionId: string): Promise<EgressRecord[]> {
+    return this.newest(sessionId, SHOWN);
+  }
+
+  /** Everything that is still there, the newest first. */
+  all(sessionId: string): Promise<EgressRecord[]> {
+    return this.newest(sessionId, Infinity);
+  }
+
+  remove(sessionId: string): Promise<void> {
+    const path = this.deps.pathOf(sessionId);
+    const removed = this.last.then(async () => {
+      await rm(older(path), { force: true });
+      await rm(path, { force: true });
+    });
+    this.last = removed.catch(() => undefined);
+    return removed;
+  }
+
+  private async newest(sessionId: string, limit: number): Promise<EgressRecord[]> {
     const path = this.deps.pathOf(sessionId);
     const lines = [await readText(older(path)), await readText(path)].join("\n").split("\n");
     const found: EgressRecord[] = [];
-    for (let i = lines.length - 1; i >= 0 && found.length < SHOWN; i -= 1) {
+    for (let i = lines.length - 1; i >= 0 && found.length < limit; i -= 1) {
       const record = parseLine(lines[i] ?? "");
       if (record?.sessionId === sessionId) found.push(record);
     }
