@@ -125,8 +125,43 @@ function Children({ node }: { node: UIComponent }) {
   );
 }
 
+/**
+ * One component's failure, kept to that component.
+ *
+ * React takes down everything above a throw that nothing catches, so without this one bad prop
+ * empties the whole body. A new node is a new attempt: the runtime may have sent one that draws.
+ */
+class Contained extends React.Component<{ node: UIComponent; children: React.ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  override componentDidUpdate(prev: { node: UIComponent }) {
+    if (this.state.failed && prev.node !== this.props.node) this.setState({ failed: false });
+  }
+
+  override render() {
+    return this.state.failed ? <NotShown /> : this.props.children;
+  }
+}
+
+function NotShown() {
+  const ctx = useContext(Ctx);
+  return <div className="panel muted" role="alert">{ctx.tr("This part could not be shown.")}</div>;
+}
+
 /** Recursively render a validated UIComponent tree. No component-authored code runs here. */
 export function Render({ node }: { node: UIComponent }) {
+  return (
+    <Contained node={node}>
+      <RenderNode node={node} />
+    </Contained>
+  );
+}
+
+function RenderNode({ node }: { node: UIComponent }) {
   const ctx = useContext(Ctx);
   // Translate a content label (title/text/badge/label) — identity in English.
   const L = (key: string, fb = ""): string => ctx.tr(text(node.props?.[key], fb));
@@ -212,13 +247,24 @@ export function Render({ node }: { node: UIComponent }) {
         </button>,
       );
     }
-    case "Progress":
+    case "Progress": {
+      const percent = Math.round(num(node, "value", 0) * 100);
       return wrap(
         <div>
-          <div className="progress"><span style={{ width: `${Math.round(num(node, "value", 0) * 100)}%` }} /></div>
-          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{L("label", "")} {Math.round(num(node, "value", 0) * 100)}%</div>
+          <div
+            className="progress"
+            role="progressbar"
+            aria-label={L("label", "") || node.id}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.min(100, Math.max(0, percent))}
+          >
+            <span style={{ width: `${percent}%` }} />
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{L("label", "")} {percent}%</div>
         </div>,
       );
+    }
     case "Metric":
       // an object here used to throw: React refuses one as a child, and that empties the body
       return wrap(<div className="metric"><div className="value">{shown(node, "value")}</div><div className="label">{L("label", "")}</div></div>);
@@ -240,7 +286,7 @@ export function Render({ node }: { node: UIComponent }) {
     case "Select":
       return wrap(
         <select className="select" aria-label={L("label", "") || L("title", "") || node.id}>
-          {arr<string>(node, "options").map((o) => <option key={o}>{o}</option>)}
+          {arr<unknown>(node, "options").map((o, i) => <option key={i}>{text(o)}</option>)}
         </select>,
       );
     case "FileExplorer":
@@ -412,14 +458,15 @@ function TabsNode({ node }: { node: UIComponent }) {
   const current = panels[activeIdx];
   return (
     <div className="panel">
-      <div className="devtabs" style={{ margin: "-12px -12px 12px" }}>
+      <div className="devtabs" role="tablist" style={{ margin: "-12px -12px 12px" }}>
         {panels.map((p, i) => (
-          <button key={p.id} className={`devtab${i === activeIdx ? " active" : ""}`} onClick={() => setActive(i)}>
+          <button key={p.id} role="tab" aria-selected={i === activeIdx} className={`devtab${i === activeIdx ? " active" : ""}`} onClick={() => setActive(i)}>
             {text(p.props?.title, `Tab ${i + 1}`)}
           </button>
         ))}
       </div>
-      {current ? <Render node={current} /> : null}
+      {/* keyed, or React reuses one tab's inputs for the next and shows what was typed there */}
+      {current ? <Render key={current.id} node={current} /> : null}
     </div>
   );
 }
