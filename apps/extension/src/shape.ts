@@ -485,9 +485,25 @@ export function consentLayers(c: Consent): string[] {
 /**
  * Whether a hostname belongs to the runtime or the body itself — we never observe ourselves.
  * Covers the whole loopback family, including the IPv6 form a browser may hand us in brackets
- * and the 127.0.0.0/8 range, not just the two spellings people usually type.
+ * and the 127.0.0.0/8 range, not just the two spellings people usually type. Names under
+ * `.localhost` are this machine too: a browser never looks them up, and the installed body is
+ * served as `liestro.localhost`.
  */
 export function isSelfHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, "");
-  return h === "localhost" || h === "::1" || h === "0:0:0:0:0:0:0:1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+  return h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "0:0:0:0:0:0:0:1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/**
+ * Whether a page is one this sensor may say anything about: on the web, and neither the body nor
+ * the runtime. The runtime may be on another machine, so its host is compared as well as ours.
+ *
+ * Every layer that speaks about a page asks this one question. They used to ask parts of it each,
+ * and the parts that were missing were pages `docs/PRIVACY.md` promises are never observed. A
+ * page that does not say what it is counts as one of those.
+ */
+export function isObservablePage(url: unknown, runtimeUrl: string): boolean {
+  if (typeof url !== "string" || !isSensableUrl(url)) return false;
+  const host = hostOf(url);
+  return !isSelfHost(host) && host !== hostOf(runtimeUrl);
 }
