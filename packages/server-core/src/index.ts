@@ -61,6 +61,7 @@ export * from "./bwrap-browser";
 export * from "./desktop-network";
 export * from "./desktop-share";
 export * from "./desktop-peer";
+export * from "./bwrap-desktop";
 export * from "./static-files";
 export * from "./front";
 export * from "./web-push";

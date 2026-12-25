@@ -277,8 +277,9 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 세 칸이 모두 "예"인 항목만 완료입니다. 지금 완료인 항목은 없습니다. 설계는 승인됐고 운영 배포는 보류 중입니다.
 
 - 코드 있음: "일부"는 바깥과 닿는 부분이 계약(인터페이스)만 있다는 뜻입니다.
-- 단위 테스트: "예"는 12월 25일에 통과했다고 보고된 테스트에 들어 있고 그 뒤로 바뀌지 않았다는 뜻입니다. "다시
-  실행"은 그 뒤에 코드나 테스트를 쓰거나 고쳤고 아직 실행하지 않았다는 뜻입니다.
+- 단위 테스트: "예"는 12월 25일에 통과했다고 보고된 414개에 들어 있다는 뜻입니다. "다시 실행"은 그 뒤에 그 항목의
+  코드나 테스트를 쓰거나 고쳤고 아직 실행하지 않았다는 뜻입니다. 데스크톱 Worker를 넣으면서 여러 항목이 함께 쓰는
+  `bwrap-worker.ts`, `bwrap-sandbox.ts`, `server-process.ts` 도 고쳤으므로 전체를 한 번 다시 실행해야 합니다.
 - 실제 실행: 진짜 Worker, 모델, 폰, 외부 서비스로 한 번 이상 동작했는지입니다. 이 장비의 마지막 bubblewrap 실행
   기록은 10개 중 9개 실패(12월 24일)이고 Worker가 뜬 기록이 없습니다.
 
@@ -289,28 +290,28 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 채팅 스트리밍, 첫 토큰 1초 이내 | 예 | 예 | 아니요 | `chat-stream.ts`, `chat-models.ts`. 시간은 재지 않음 |
 | 장기 기억 파일, 사람·그룹 기억 | 예 | 예 | 아니요 | `memory-tool.ts`. 같은 사람의 세션끼리 기억을 공유 |
 | 파일·문서 생성과 보관 | 예 | 예 | 아니요 | `workspace-tools.ts`. 글 파일만 가능 |
-| 서버 브라우저, 로그인 세션 분리 | 일부 | 다시 실행 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠 |
-| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 다시 실행 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `phone-page.ts`. 화면을 만드는 Worker와 WebRTC 라이브러리가 없어 아직 연결되지 않음 |
+| 서버 브라우저, 로그인 세션 분리 | 일부 | 예 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠 |
+| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 다시 실행 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `phone-page.ts`. WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음 |
 | 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | 파일 쓰기와 문법 검사까지. 코드 실행은 bubblewrap 격리 테스트가 통과하고 `CLAUDE.md` 규칙 1을 고친 뒤에 가능 |
-| 서브에이전트 병렬 작업 | 예 | 다시 실행 | 아니요 | `agents.ts`, `task-pump.ts` |
+| 서브에이전트 병렬 작업 | 예 | 예 | 아니요 | `agents.ts`, `task-pump.ts` |
 | 예약 작업과 알림 | 예 | 예 | 아니요 | `schedules.ts`, `notifications.ts`, `web-push.ts`. 화면을 닫은 동안의 알림은 웹 푸시를 켰을 때만 도착 |
 | 작은 웹앱(Space) 생성 | 일부 | 예 | 아니요 | `space-server.ts`. 스크립트 없는 HTML과 CSS만 |
-| 승인 카드와 감사 기록 | 예 | 다시 실행 | 아니요 | `http-api.ts`, `phone-page.ts`. 화면에서 감사 기록을 보고 해시 체인을 확인 |
-| Gmail·GitHub 같은 외부 연결 | 예 | 다시 실행 | 아니요 | `connectors.ts`, `bwrap-connector.ts`, `google-sign-in.ts`. bubblewrap에서만 가능 |
-| 전체 내보내기와 전체 삭제 | 예 | 다시 실행 | 아니요 | `owner-data.ts`. bubblewrap에서만 가능 |
-| 폰 앱에서 전부 조작 | 일부 | 다시 실행 | 아니요 | `phone-page.ts`. 화면 스크립트는 문법만 검사함. 데스크톱 화면 보기는 코드만 있음 |
+| 승인 카드와 감사 기록 | 예 | 예 | 아니요 | `http-api.ts`, `phone-page.ts`. 화면에서 감사 기록을 보고 해시 체인을 확인 |
+| Gmail·GitHub 같은 외부 연결 | 예 | 예 | 아니요 | `connectors.ts`, `bwrap-connector.ts`, `google-sign-in.ts`. bubblewrap에서만 가능 |
+| 전체 내보내기와 전체 삭제 | 예 | 예 | 아니요 | `owner-data.ts`. bubblewrap에서만 가능 |
+| 폰 앱에서 전부 조작 | 일부 | 예 | 아니요 | `phone-page.ts`. 화면 스크립트는 문법만 검사함. 데스크톱 화면 보기는 코드만 있음 |
 
 ### P0 안전 항목
 
 | 항목 | 코드 있음 | 단위 테스트 | 실제 실행 | 메모 |
 |---|---|---|---|---|
-| 본인 확인이 없으면 승인과 기기 추가 거절 | 예 | 다시 실행 | 아니요 | `presence.ts`, `http-api.ts` |
-| 폰 잠금 확인(WebAuthn) | 예 | 다시 실행 | 아니요 | `webauthn.ts`. 이름이 있는 https 주소나 localhost에서만 가능 |
-| 승인을 화면에 보인 질문의 다이제스트에 묶기 | 예 | 다시 실행 | 아니요 | `http-api.ts`, `engine.ts` |
-| 기기 목록과 끊기 | 예 | 다시 실행 | 아니요 | `devices.ts`, `pairing.ts` |
-| 브라우저·데스크톱 세션 단위 잠금 | 예 | 다시 실행 | 아니요 | `surface-locks.ts`, `execution.ts` |
-| 세션별 접속 허용 목록 | 일부 | 다시 실행 | 아니요 | `egress-policy.ts`, `egress-proxy.ts`. 브라우저 Worker마다 프록시를 하나씩 띄움. 데스크톱 쪽은 없음 |
-| 연결 기록 | 일부 | 다시 실행 | 아니요 | 외부 연결과 브라우저를 기록함. 데스크톱 쪽은 없음 |
+| 본인 확인이 없으면 승인과 기기 추가 거절 | 예 | 예 | 아니요 | `presence.ts`, `http-api.ts` |
+| 폰 잠금 확인(WebAuthn) | 예 | 예 | 아니요 | `webauthn.ts`. 이름이 있는 https 주소나 localhost에서만 가능 |
+| 승인을 화면에 보인 질문의 다이제스트에 묶기 | 예 | 예 | 아니요 | `http-api.ts`, `engine.ts` |
+| 기기 목록과 끊기 | 예 | 예 | 아니요 | `devices.ts`, `pairing.ts` |
+| 브라우저·데스크톱 세션 단위 잠금 | 예 | 예 | 아니요 | `surface-locks.ts`, `execution.ts` |
+| 세션별 접속 허용 목록 | 일부 | 예 | 아니요 | `egress-policy.ts`, `egress-proxy.ts`. 브라우저 Worker마다 프록시를 하나씩 띄움. 데스크톱 쪽은 없음 |
+| 연결 기록 | 일부 | 예 | 아니요 | 외부 연결과 브라우저를 기록함. 데스크톱 쪽은 없음 |
 
 완료까지 남은 일은 다음과 같이 나뉩니다.
 
@@ -320,4 +321,14 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 승인 카드, 예약 작업과 알림 |
 | 격리 테스트 통과 후 실제 계정으로 확인 | 외부 연결, Gmail 로그인 |
 | 실제 폰과 Chromium으로 확인 | 폰 잠금 확인(WebAuthn), 서버 브라우저, 내보내기와 삭제 |
-| 코드 작성 | 화면이 있는 데스크톱 Worker와 WebRTC 라이브러리 연결, 코드 실행 |
+| 라이브러리 확인과 설치 후 연결 | 데스크톱 화면 공유. 확인할 항목은 [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있음 |
+| 격리 테스트 통과와 `CLAUDE.md` 규칙 1 변경 후 코드 작성 | 코드 실행 |
+
+확인은 아래 순서로 합니다. 앞 단계가 실패하면 뒤 단계의 결과는 근거로 쓰지 않습니다.
+
+| 순서 | 실행 | 통과하면 바꿀 칸 |
+|---|---|---|
+| 1 | `pnpm --filter @particle/server-core typecheck`, 같은 명령을 `@particle/persistence` 에도 | 없음 |
+| 2 | `pnpm --filter @particle/server-core test`, 같은 명령을 `@particle/persistence` 에도 | "다시 실행"을 "예"로 |
+| 3 | `pnpm test:integration:bwrap`. 사용자 네임스페이스가 막혀 실패하면 [설치 문서](INSTALL_SERVER.md)대로 AppArmor 프로파일을 먼저 설치(root 필요) | 없음. 통과하면 4단계로 |
+| 4 | 서버를 띄우고 폰에서 항목마다 한 번씩 사용 | 써 본 항목의 "실제 실행"을 "예"로 |

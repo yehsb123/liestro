@@ -34,6 +34,8 @@ export type ServerDeps = {
   browsers?: BrowserHost;
   /** The sandbox whose workers the browsers are, as for `connectors`. */
   browserSandbox?: SandboxKind;
+  /** The desktops people watch. Whoever shows them ends them, so they are only left alone here. */
+  desktops?: { keptWorkers(): readonly string[] };
   /** without it, or without `secrets`, every call to a service outside is refused */
   connectors?: {
     host: ConnectorHost;
@@ -97,7 +99,7 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
   if (deps.browsers && !browsers) say(`browser tasks are refused: they need ${deps.browserSandbox}`);
 
   const cleanUp = async (): Promise<string[]> => {
-    const kept = () => browsers?.keptWorkers?.() ?? [];
+    const kept = () => [...(browsers?.keptWorkers?.() ?? []), ...(deps.desktops?.keptWorkers() ?? [])];
     const { failures, unknown, orphans } = await reconcile({ sessions, ledger, clock, containers: host, system: await deps.system(), kept });
     if (unknown.length > 0) say(`tasks with an unknown outcome: ${unknown.join(", ")}`);
     if (orphans.length > 0) say(`forgotten workers removed: ${orphans.join(", ")}`);

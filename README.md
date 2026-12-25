@@ -57,7 +57,8 @@ As of 25 December 2026.
 | Rules for server tasks, approvals and the audit trail | Code is in `packages/server-core`, not connected to the runtime |
 | Rules for sealing credentials, detecting audit tampering, isolation, backup and deletion | Code is in the same package, with no real browser, container or disk behind it |
 | Personal virtual server, giving work and approving it from a phone | Code is written and has not been run yet |
-| Server browser, virtual desktop | Do not run yet. Only the code around them is written |
+| Server browser | Code is written and has not been run yet |
+| Virtual desktop | Cannot be watched yet. The code that makes the screen is written; the WebRTC library that sends it to a phone is missing |
 | Coding agent, small web apps (Spaces) | Code is written for checking syntax and for pages without scripts, not run yet. Nothing executes generated code |
 | Operating a browser or computer for you | Does not exist yet |
 

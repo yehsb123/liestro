@@ -2,6 +2,28 @@
 
 Updated at the end of each phase.
 
+## A worker with a screen (2026-12-25): see ADR 0019
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm, the TypeScript
+compiler or bubblewrap, or to read the web. 414 tests were reported to pass before it. They have not been run
+again on these changes, and neither the new ones nor the typecheck have been run at all.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm test:integration:bwrap   # isolation, which decides about code.run, and one real desktop
+```
+
+- Written in `@particle/server-core`: `bwrap-desktop.ts` with 10 unit tests, and `integration/desktop.itest.ts`.
+- Changed in code that was there: `bwrapArgs` takes a desktop when asked to, `workerFaults` accepts one without
+  a network, `reconcile` is told which desktops are in use, and a viewer is told when a desktop stops by itself.
+  No earlier test was changed.
+- Not there: the WebRTC library, so **no desktop can be watched yet**, and `server-main.ts` does not start any.
+- **The isolation for `code.run` is still not confirmed.** The last run on record is the one of 2026-12-24, 9 of
+  10 failed because the machine refused user namespaces. `deploy/apparmor-bwrap` is the likely remedy and needs
+  root. `code.run` stays closed, and rule 1 of `CLAUDE.md` also forbids it.
+
 ## Browsers kept between tasks, and the WebRTC end of a desktop (2026-12-25): see ADR 0018
 
 **Not verified, so not done.** The session that wrote this was not allowed to run pnpm, bubblewrap or the

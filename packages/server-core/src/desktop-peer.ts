@@ -16,9 +16,11 @@ export interface Desktop<Track> {
   input(event: DesktopInput): void;
   /** Stops the capture. Resolves when it has. */
   close(): Promise<void>;
+  /** Resolves when it stopped by itself, or the viewer would look at its last picture for ever. */
+  readonly ended?: Promise<void>;
 }
 
-/** What finds a session's desktop. Nothing implements it yet: there is no worker with a screen. */
+/** What finds a session's desktop. `BwrapDesktopWorkers` is one. */
 export interface DesktopWorkers<Track> {
   /** The picture is no larger and no faster than `video` says. */
   open(sessionId: string, video: DesktopVideo): Promise<Desktop<Track>>;
@@ -97,6 +99,7 @@ class RtcDesktopPeer<Track> implements DesktopPeer {
     peer.onconnectionstatechange = () => this.follow();
     peer.ondatachannel = ({ channel }) => this.listen(channel);
     this.expect(); // a viewer who never arrives is gone as well
+    void desktop.ended?.then(() => (this.closing ? undefined : on.closed()));
   }
 
   async answer(offer: string): Promise<unknown> {

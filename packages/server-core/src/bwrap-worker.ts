@@ -52,15 +52,17 @@ const WAIT_FOR_COMMAND =
  *
  * `bySocket` is for whoever gives a browser its proxy as a socket in its directory; see
  * `BwrapBrowserWorkers`. Without it a browser is refused, because it would have no way out at all.
+ * `noWayOut` is for whoever starts a desktop and knows that it gets none; see `BwrapDesktopWorkers`.
  */
 export function bwrapArgs(
   spec: WorkerSpec,
   system: readonly SystemPath[],
   directoryOf: (volume: string) => string,
   bySocket = false,
+  noWayOut = false,
 ): string[] {
-  const browser = bySocket && spec.profile === "browser";
-  if (!browser && (!isCutOff(spec) || spec.seccomp !== "default")) {
+  const asked = (bySocket && spec.profile === "browser") || (noWayOut && spec.profile === "desktop");
+  if (!asked && (!isCutOff(spec) || spec.seccomp !== "default")) {
     throw new Error(`a ${spec.profile} worker cannot be started yet`);
   }
   const home = spec.mounts.find((m) => m.type === "volume")?.target ?? "/tmp";
@@ -230,8 +232,8 @@ export function workerFaults(
       const ns = seen.namespaces[name];
       return ns !== undefined && ns.worker !== "" && ns.worker !== ns.host;
     }),
-    // a browser is started with a socket too, so it has to look the same from here
-    network: (isCutOff(spec) || spec.profile === "browser") && seen.interfaces.every((name) => NO_WAY_OUT.test(name)) && seen.routes === 0,
+    // a browser is started with a socket too, and a desktop with nothing, so they have to look the same from here
+    network: (isCutOff(spec) || spec.profile === "browser" || spec.profile === "desktop") && seen.interfaces.every((name) => NO_WAY_OUT.test(name)) && seen.routes === 0,
     mounts:
       mounts.every(expected) &&
       needed.every((target) => mounts.some((m) => m.target === target)) &&

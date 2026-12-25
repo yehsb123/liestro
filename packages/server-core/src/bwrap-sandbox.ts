@@ -84,7 +84,7 @@ export type StartedWorker = {
    */
   talk(argv: readonly string[]): { input: Writable; output: Readable };
 };
-/** What `openWorker` starts. A browser is started by `BwrapBrowserWorkers`, and nothing starts a screen. */
+/** What `openWorker` starts. `BwrapBrowserWorkers` starts browsers, and `BwrapDesktopWorkers` screens. */
 type BwrapProfile = "code" | "memory" | "connector";
 export type OpenWorker = { spec: WorkerSpec; identity: WorkerIdentity; worker: StartedWorker; isolation: IsolationProof };
 
@@ -92,7 +92,7 @@ type TheSystem = {
   paths: SystemPath[];
   image: string;
   filter: Buffer;
-  /** for a browser, which sees one path more and has a filter of its own */
+  /** for a browser or a desktop, which see one path more and have a filter of their own */
   browser: { paths: SystemPath[]; filter: Buffer };
 };
 
@@ -238,7 +238,7 @@ export class BwrapSandboxHost implements SandboxHost {
 
   private async shownTo(spec: WorkerSpec): Promise<{ paths: SystemPath[]; filter: Buffer }> {
     const system = await this.theSystem();
-    return spec.profile === "browser" ? system.browser : system;
+    return spec.seccomp === "chromium" ? system.browser : system;
   }
 
   /** What to put into a spec as its image, for whoever makes one without `openWorker`. */
@@ -289,7 +289,8 @@ export class BwrapSandboxHost implements SandboxHost {
     if (this.hostUid(spec) === 0) throw new SandboxUnavailable("a worker would be root to the host");
     await this.prepareDirectories(spec, paths);
 
-    const args = bwrapArgs(spec, paths, (volume) => this.directoryOf(volume), spec.profile === "browser");
+    const { profile } = spec;
+    const args = bwrapArgs(spec, paths, (volume) => this.directoryOf(volume), profile === "browser", profile === "desktop");
     const [command = "", ...rest] = this.limits.wrap(workerId, spec, [this.deps.bin ?? "bwrap", ...args]);
     const passed = PASSED_ON.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []));
     const child = spawn(command, rest, {

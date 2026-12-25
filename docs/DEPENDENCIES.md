@@ -49,6 +49,11 @@ Node.js가 있어야 합니다. 메모리와 CPU 상한도 그 파일에 있으�
 
 ### 계획 중인 구성 요소의 조건
 
+- 데스크톱 Worker(`bwrap-desktop.ts`)는 호스트의 `/usr` 에 Node.js, Xvfb, Openbox, ffmpeg(libvpx 포함), xdotool이
+  있어야 합니다. 출구 프록시는 연결하지 않아 네트워크가 없습니다.
+- WebRTC 라이브러리는 `werift` 를 제안한 상태이고 아직 설치하지 않았습니다. 설치하기 전에 확인할 항목은
+  [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있습니다.
+
 - Chromium은 Playwright가 지정한 버전을 함께 씁니다. 둘 중 하나만 올리지 않습니다.
 - Xvfb, Openbox, AT-SPI는 배포판 패키지로 이미지에 넣습니다. 이미지를 다이제스트로 고정해 버전을 묶습니다.
 - 출구 프록시 프로그램은 정하지 않았습니다. 접속할 주소를 DNS로 확인한 뒤 사설 주소를 막을 수 있어야
