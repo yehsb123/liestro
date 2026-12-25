@@ -125,8 +125,10 @@ export function parseServerMessage(data: unknown, sessionId: string): ServerMess
         data.suggestions.every((s) => isRecord(s) && typeof s.key === "string" && typeof s.count === "number")
         ? (data as unknown as ServerMessage)
         : null;
-    case "approval_asked":
-      return parseApprovals(data.approvals).length > 0 ? (data as unknown as ServerMessage) : null;
+    case "approval_asked": {
+      const approvals = parseApprovals(data.approvals);
+      return approvals.length > 0 ? ({ ...data, approvals } as unknown as ServerMessage) : null;
+    }
     case "approval_decided":
       return typeof data.approvalId === "string" && data.approvalId.length > 0 && ApprovalDecisionSchema.safeParse(data.decision).success
         ? (data as unknown as ServerMessage)
