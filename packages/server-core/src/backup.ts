@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lchown, lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
+import { lchown, lstat, mkdir, open, readdir, readlink, realpath, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { WorkspacePath } from "./actions";
@@ -93,20 +93,39 @@ const SavedSession = z.object({ state: SessionState, chain: z.array(ChainedAudit
 
 type Found = { path: string; updatedAt: string; content: Buffer };
 
-/** The regular files below a folder. Links, pipes and names no task could have written are `skipped`. */
-async function* filesBelow(top: string, skipped: string[]): AsyncGenerator<Found> {
+/**
+ * The regular files below a folder. Links, pipes and names no task could have written are `skipped`.
+ * With `live` a worker may be changing the folder meanwhile: what cannot be read is skipped as well.
+ */
+export async function* filesBelow(top: string, skipped: string[], live = false): AsyncGenerator<Found> {
+  const real = await realpath(top).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (real === undefined) return;
   const folders = [""];
   while (folders.length > 0) {
     const folder = folders.pop()!;
-    const entries = await readdir(join(top, folder), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" && folder === "") return [];
-      throw error;
+    const entries = await readdir(join(real, folder), { withFileTypes: true }).catch((error: unknown) => {
+      if (!live) throw error;
+      skipped.push(folder);
+      return [];
     });
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const path = folder ? `${folder}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) folders.push(path);
-      else if (!entry.isFile() || !WorkspacePath.safeParse(path).success) skipped.push(path);
-      else yield { path, ...(await readRegular(join(top, path))) };
+      if (entry.isDirectory()) {
+        folders.push(path);
+        continue;
+      }
+      const usable = entry.isFile() && WorkspacePath.safeParse(path).success;
+      const read = usable
+        ? await readRegular(join(real, path)).catch((error: unknown) => {
+            if (!live) throw error;
+            return undefined;
+          })
+        : undefined;
+      if (read) yield { path, ...read };
+      else skipped.push(path);
     }
   }
 }
@@ -114,6 +133,10 @@ async function* filesBelow(top: string, skipped: string[]): AsyncGenerator<Found
 async function readRegular(path: string): Promise<{ updatedAt: string; content: Buffer }> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
+    // that flag is about the last part only: a worker could have put a link in place of a folder on the way
+    if (process.platform === "linux" && (await readlink(`/proc/self/fd/${file.fd}`)) !== path) {
+      throw new Error("a file is not where it was found");
+    }
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > MAX_BACKUP_ITEM_BYTES) throw new Error("a file cannot be backed up, it is too large");
     return { updatedAt: stat.mtime.toISOString(), content: await file.readFile() };

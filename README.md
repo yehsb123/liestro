@@ -2,7 +2,7 @@
 
 ![Doom, the Liestro mascot](docs/assets/liestro-doom.gif)
 
-[![CI](https://github.com/yehsb123/particle-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/yehsb123/particle-AI/actions/workflows/ci.yml)
+[![CI](https://github.com/yehsb123/liestro/actions/workflows/ci.yml/badge.svg)](https://github.com/yehsb123/liestro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Liestro is an open-source project that aims to give each user an isolated personal virtual server
@@ -19,7 +19,7 @@ the project Liestro grew out of. It is experimental and not ready for production
 On any Linux machine with Docker and Compose v2, at home, in an office or in a cloud:
 
 ```bash
-git clone https://github.com/yehsb123/particle-AI.git && cd particle-AI && docker compose up -d
+git clone https://github.com/yehsb123/liestro.git && cd liestro && docker compose up -d
 ```
 
 Then open http://localhost:3000. This starts Particle AI with its database and a daily backup. It needs

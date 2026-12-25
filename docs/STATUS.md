@@ -2,6 +2,32 @@
 
 Updated at the end of each phase.
 
+## Device locks, Chromium workers, Gmail's sign-in, export and erasure (2026-12-25): see ADR 0017
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm. The 367 tests
+reported to pass before it have not been run again, and neither the new ones nor the typecheck have been
+run at all. No Chromium, phone, Google account or bubblewrap worker has been tried.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+pnpm test:integration:bwrap   # then a server with LIESTRO_CHROMIUM, which tries a browser as it starts
+```
+
+- Written in `@particle/server-core`: `webauthn.ts`, `cdp-browser.ts`, `bwrap-browser.ts`,
+  `google-sign-in.ts` and `owner-data.ts`. The phone's page registers a lock, signs in to Gmail, shows and
+  checks the audit trail, exports and erases. `server-main.ts` puts all of it together.
+- **The server can approve again,** on `https` with a name or on `localhost`. Devices paired before this have
+  no key and have to be paired again.
+- Changed in code that was there: the filter for system calls has a second form for Chromium, a worker's home
+  is its own directory, and the digest that stands in for bubblewrap's image covers both filters.
+- Added: `webauthn.test.ts`, `cdp-browser.test.ts`, `google-sign-in.test.ts`, `owner-data.test.ts`, and cases
+  in `bwrap.test.ts` and `http-api.test.ts`. No earlier assertion was changed.
+- Not there: an integration test with a real Chromium, a browser with Docker, a browser that lives longer than
+  one task, a desktop, and running code a model wrote.
+
 ## P0: presence, locks and egress per session (2026-12-25): see ADR 0016
 
 **Not verified, so not done.** The design is approved and deployment is on hold. The session that wrote this

@@ -1,8 +1,8 @@
 # Liestro (리에스트로)
 
-![Liestro 마스코트 둠](docs/assets/liestro-doom.gif)
+<p align="center"><img src="docs/assets/liestro-doom.gif" alt="Liestro 마스코트 둠" width="240"></p>
 
-[![CI](https://github.com/yehsb123/particle-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/yehsb123/particle-AI/actions/workflows/ci.yml)
+[![CI](https://github.com/yehsb123/liestro/actions/workflows/ci.yml/badge.svg)](https://github.com/yehsb123/liestro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Liestro는 사용자마다 격리된 개인 가상 서버를 주고, 에이전트가 그 안에서 일하게 하려는 오픈소스 프로젝트입니다. 작업 지시와 위험한 작업의 승인은 폰에서 합니다.
@@ -16,7 +16,7 @@ Liestro는 사용자마다 격리된 개인 가상 서버를 주고, 에이전�
 Docker와 Compose v2가 있는 리눅스라면 집에 둔 장비, 사내 서버, 클라우드 어디서나 같은 명령을 씁니다.
 
 ```bash
-git clone https://github.com/yehsb123/particle-AI.git && cd particle-AI && docker compose up -d
+git clone https://github.com/yehsb123/liestro.git && cd liestro && docker compose up -d
 ```
 
 그다음 http://localhost:3000 을 엽니다. Particle AI와 데이터베이스, 매일 도는 백업이 함께 뜹니다. API 키와 설정은 필요 없습니다. **이미지 빌드와 실행은 아직 시험하지 않았습니다.** 처음 실행할 때 확인할 항목은 [Docker 문서](docs/DOCKER.md)에 있습니다.

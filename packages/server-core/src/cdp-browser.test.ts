@@ -1,0 +1,178 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { describe, expect, it } from "vitest";
+import {
+  BROWSER_PROGRAM,
+  CdpBrowser,
+  CdpConnection,
+  NO_CHROMIUM_SANDBOX,
+  chromiumArgs,
+  chromiumLaunch,
+  workerSpec,
+  type DriverTab,
+} from "./index";
+
+// what is said to Chromium and what is made of its answers; no Chromium is started
+
+type Asked = { id: number; method: string; params: any; sessionId?: string };
+type Answers = Record<string, (params: any, say: (message: object) => void) => unknown>;
+
+const attached = (n: number) => ({
+  method: "Target.attachedToTarget",
+  params: { sessionId: `S${n}`, targetInfo: { targetId: `T${n}`, type: "page" }, waitingForDebugger: n > 1 },
+});
+const inTab = (method: string, params: object) => ({ sessionId: "S1", method, params });
+const shown = (loaderId: string, url: string) => inTab("Page.frameNavigated", { frame: { id: "F", loaderId, url } });
+const read = (loaderId: string) => inTab("Page.lifecycleEvent", { frameId: "F", loaderId, name: "DOMContentLoaded" });
+
+const DEFAULTS: Answers = {
+  "Target.setAutoAttach": (_params, say) => (say(attached(1)), {}),
+  "Page.getFrameTree": () => ({ frameTree: { frame: { id: "F", loaderId: "L0", url: "about:blank" } } }),
+  "Page.createIsolatedWorld": () => ({ executionContextId: 7 }),
+  "Runtime.evaluate": () => ({ result: { type: "object", objectId: "list" } }),
+  "Runtime.getProperties": () => ({ result: [{ name: "0", value: { objectId: "e0" } }, { name: "length", value: { type: "number" } }] }),
+};
+
+async function open(answers: Answers = {}) {
+  const [input, output] = [new PassThrough(), new PassThrough()];
+  const asked: Asked[] = [];
+  const say = (message: object) => void output.write(`${JSON.stringify(message)}\0`);
+  let held = "";
+  input.on("data", (chunk: Buffer) => {
+    const parts = (held + chunk.toString("utf8")).split("\0");
+    held = parts.pop() ?? "";
+    for (const part of parts) {
+      const message = JSON.parse(part) as Asked;
+      asked.push(message);
+      const answer = (answers[message.method] ?? DEFAULTS[message.method] ?? (() => ({})))(message.params, say);
+      say(answer instanceof Error ? { id: message.id, error: { message: answer.message } } : { id: message.id, result: answer });
+    }
+  });
+  const connection = new CdpConnection({ input, output });
+  const browser = await CdpBrowser.connect(connection);
+  return { browser, connection, output, asked, say, page: browser.pages()[0]!, methods: () => asked.map((a) => a.method) };
+}
+
+describe("the protocol of Chromium", () => {
+  it("refuses downloads and service workers before a page is opened", async () => {
+    const { asked, methods, page } = await open();
+    expect(asked.find((a) => a.method === "Browser.setDownloadBehavior")?.params).toEqual({ behavior: "deny" });
+    expect(methods()).toContain("Network.setBypassServiceWorker");
+    expect(page.url()).toBe("about:blank");
+  });
+
+  it("puts a message together that comes in pieces", async () => {
+    const { connection, output } = await open({ "Browser.getVersion": () => undefined });
+    const heard: unknown[] = [];
+    connection.on(({ method, params }) => heard.push([method, params]));
+    const bytes = Buffer.from(`${JSON.stringify({ method: "A", params: { text: "가" } })}\0${JSON.stringify({ method: "B" })}\0`);
+    for (const byte of bytes) output.write(Buffer.from([byte]));
+    await new Promise((done) => setImmediate(done));
+    expect(heard).toEqual([["A", { text: "가" }], ["B", undefined]]);
+  });
+
+  it("waits until the page was read, also when it leads on to another", async () => {
+    const { page, say } = await open({
+      "Page.navigate": (_params, tell) => (tell(shown("L1", "https://example.com/")), { frameId: "F", loaderId: "L1" }),
+    });
+    let there = false;
+    const going = page.goto("https://example.com/", { timeout: 1_000, waitUntil: "domcontentloaded" }).then(() => (there = true));
+    await new Promise((done) => setTimeout(done, 20));
+    say(shown("L2", "https://example.com/next"));
+    say(read("L1"));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(there).toBe(false);
+    say(read("L2"));
+    await going;
+    expect(page.url()).toBe("https://example.com/next");
+  });
+
+  it("says that a page is slow or cannot be opened, and not which one", async () => {
+    const slow = await open({ "Page.navigate": () => ({ frameId: "F", loaderId: "L1" }) });
+    const url = "https://example.com/?token=private";
+    const go = (page: DriverTab) => page.goto(url, { timeout: 30, waitUntil: "domcontentloaded" }).catch((error: Error) => error);
+    expect(await go(slow.page)).toMatchObject({ name: "TimeoutError" });
+    const failed = await go((await open({ "Page.navigate": () => ({ frameId: "F", errorText: `net::ERR ${url}` }) })).page);
+    expect(failed).toBeInstanceOf(Error);
+    expect(String(failed)).not.toContain("private");
+  });
+
+  it("presses an element only while it lies on top", async () => {
+    let looks = 0;
+    // it is covered at first, and moves once when the mouse comes
+    const points = [null, { x: 5, y: 5 }, { x: 9, y: 9 }, { x: 9, y: 9 }, { x: 9, y: 9 }];
+    const { page, asked } = await open({ "Runtime.callFunctionOn": () => ({ result: { value: points[looks++] ?? null } }) });
+    const [element] = await page.$$("button");
+    await element!.click({ timeout: 2_000 });
+    const pressed = asked.filter((a) => a.method === "Input.dispatchMouseEvent" && a.params.type !== "mouseMoved");
+    expect(pressed.map(({ params }) => [params.type, params.x])).toEqual([["mousePressed", 9], ["mouseReleased", 9]]);
+
+    const covered = await open({ "Runtime.callFunctionOn": () => ({ result: { value: null } }) });
+    const [under] = await covered.page.$$("button");
+    await expect(under!.click({ timeout: 0 })).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(covered.methods()).not.toContain("Input.dispatchMouseEvent");
+  });
+
+  it("types what it is given as a value, and never repeats it", async () => {
+    const { page, asked } = await open({ "Runtime.callFunctionOn": () => new Error("could not set hunter2") });
+    const [field] = await page.$$("input");
+    const failed = await field!.fill("hunter2", { timeout: 1_000 }).catch((error: Error) => error);
+    expect(String(failed)).not.toContain("hunter2");
+    const { functionDeclaration, arguments: values } = asked.find((a) => a.method === "Runtime.callFunctionOn")!.params;
+    expect(functionDeclaration).not.toContain("hunter2");
+    expect(values).toEqual([{ value: "hunter2" }]);
+  });
+
+  it("answers no to a page that asks, and hands over a new tab before it loads anything", async () => {
+    const { browser, say, asked } = await open();
+    const popups: DriverTab[] = [];
+    browser.on("page", (tab) => void popups.push(tab));
+    say(inTab("Page.javascriptDialogOpening", { type: "confirm", message: "?", url: "https://example.com" }));
+    say(attached(2));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(asked.find((a) => a.method === "Page.handleJavaScriptDialog")?.params).toEqual({ accept: false });
+    expect(popups).toHaveLength(1);
+    await popups[0]!.close();
+    expect(asked.at(-1)).toMatchObject({ method: "Target.closeTarget", params: { targetId: "T2" } });
+    expect(asked.some((a) => a.sessionId === "S2")).toBe(false);
+  });
+
+  it("gives up when Chromium is gone, and says why when it knows", async () => {
+    const { page, output, say } = await open({ "Page.navigate": (_params, tell) => (tell({ method: NO_CHROMIUM_SANDBOX }), {}) });
+    await page.goto("https://example.com", { timeout: 100, waitUntil: "domcontentloaded" });
+    say({ method: "x" });
+    output.end();
+    await expect(page.title()).rejects.toThrow("own sandbox");
+  });
+});
+
+describe("the worker of a browser", () => {
+  const launch = chromiumLaunch(workerSpec({ profile: "browser", image: `bwrap.local/system@sha256:${"a".repeat(64)}`, sessionId: "s" }));
+
+  it("starts Chromium with its sandbox, one way out and no open port", () => {
+    const args = chromiumArgs(launch);
+    expect(args).toEqual(expect.arrayContaining(["--proxy-server=http://127.0.0.1:3128", "--remote-debugging-pipe", ...launch.options.args]));
+    expect(args.join(" ")).not.toMatch(/no-sandbox|disable-web-security|remote-debugging-port/);
+  });
+
+  it("ties Chromium's two pipes to its own input and output, and ends with it", async () => {
+    const profile = await mkdtemp(join(tmpdir(), "liestro-profile-"));
+    try {
+      // a stand-in that sends back whatever it is told
+      const echo = 'const fs = require("fs"); fs.createReadStream("", { fd: 3 }).pipe(fs.createWriteStream("", { fd: 4 }));';
+      const settings = { bin: process.execPath, args: ["-e", echo], profile, port: 0, socket: join(profile, "none") };
+      const child = spawn(process.execPath, ["-e", BROWSER_PROGRAM, JSON.stringify(settings)], { stdio: ["pipe", "pipe", "inherit"] });
+      let said = "";
+      child.stdout.on("data", (chunk: Buffer) => void (said += chunk.toString("utf8")));
+      const ended = new Promise<number | null>((done) => child.on("close", done));
+      child.stdin.end('{"id":1}\0');
+      expect(await ended).toBe(0);
+      expect(said).toBe('{"id":1}\0');
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
+  });
+});

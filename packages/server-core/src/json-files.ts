@@ -70,6 +70,21 @@ export class JsonFiles<T> {
     return true;
   }
 
+  /** Delete every record that matches. One that cannot be read is an error, because it may be one of them. */
+  async deleteWhere(match: (record: T) => boolean): Promise<void> {
+    const names = await readdir(this.dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (!names) return;
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const value = await this.read(join(this.dir, name));
+      if (value !== undefined && match(value)) await rm(join(this.dir, name), { force: true });
+    }
+    await this.syncFolder();
+  }
+
   /** A digest, so that no key can name a path. */
   private pathOf(key: string): string {
     return join(this.dir, `${digestOf("liestro.record.v1", { key })}.json`);

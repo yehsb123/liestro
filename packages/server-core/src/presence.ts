@@ -9,7 +9,7 @@ export const PRESENCE_TTL_MS = 2 * 60 * 1_000;
  * what `assertion` is meant to be, and `challenge` is what it has to be signed over: the digest of the
  * approval, or a value from `createPresenceChallenges`. An assertion over anything else is a no.
  *
- * Nothing implements it yet. Where there is none the answer is no, never yes.
+ * `DeviceKeys.confirm` is one. Where there is none the answer is no, never yes.
  */
 export type ConfirmPresence = (actor: Actor, assertion: unknown, challenge: string) => Promise<boolean>;
 

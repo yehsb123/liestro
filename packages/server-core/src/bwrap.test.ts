@@ -37,6 +37,14 @@ describe("the arguments of a bubblewrap worker", () => {
     const browser = workerSpec({ profile: "browser", image: IMAGE, sessionId: "s" });
     expect(() => bwrapArgs(browser, system, (v) => v)).toThrow();
   });
+
+  it("have no network for a browser either, when its proxy is a socket in its directory", () => {
+    const browser = workerSpec({ profile: "browser", image: IMAGE, sessionId: "s" });
+    const started = bwrapArgs(browser, system, (volume) => `/state/${volume}`, true);
+    expect(started).toContain("--unshare-net");
+    expect(started[started.indexOf("--chdir") + 1]).toBe("/home/worker");
+    expect(() => bwrapArgs(workerSpec({ profile: "desktop", image: IMAGE, sessionId: "s" }), system, (v) => v, true)).toThrow();
+  });
 });
 
 describe("the filter for system calls", () => {
@@ -74,6 +82,21 @@ describe("the filter for system calls", () => {
     expect(answer(n.clone, 0x10000011)).toBe(EPERM);
     expect(answer(435)).toBe(0x50026); // ENOSYS, so that libc tries clone
     expect(decide(filter, { number: n.read, arch: 0x40000003 })).toBe(0x80000000);
+  });
+
+  it.each([
+    ["x64", 0xc000003e, { clone: 56, mount: 165, unshare: 272, chroot: 161, setns: 308, ptrace: 101 }],
+    ["arm64", 0xc00000b7, { clone: 220, mount: 40, unshare: 97, chroot: 51, setns: 268, ptrace: 117 }],
+  ])("opens for Chromium only what its own sandbox is made of on %s", (name, arch, n) => {
+    const answer = (number: number, argument?: number) => decide(seccompFilter(name, "chromium")!, { number, arch, argument });
+    expect(answer(n.chroot)).toBe(ALLOWED);
+    for (const call of [n.clone, n.unshare]) {
+      // a user, a pid and a network namespace, and then one for mounts with them
+      expect(answer(call, 0x70000011)).toBe(ALLOWED);
+      expect(answer(call, 0x70020011)).toBe(EPERM);
+    }
+    for (const number of [n.mount, n.setns, n.ptrace, 425]) expect(answer(number)).toBe(EPERM);
+    expect(decide(seccompFilter(name)!, { number: n.chroot, arch })).toBe(EPERM);
   });
 
   it("does not let the x32 numbers around it, and is missing where nobody wrote one", () => {

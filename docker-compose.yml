@@ -111,6 +111,8 @@ services:
       LIESTRO_PUSH_CONTACT: ${LIESTRO_PUSH_CONTACT:-}
       LIESTRO_TURN_URL: ${LIESTRO_TURN_URL:-}
       LIESTRO_TURN_SECRET: ${LIESTRO_TURN_SECRET:-}
+      LIESTRO_GOOGLE_CLIENT_ID: ${LIESTRO_GOOGLE_CLIENT_ID:-}
+      LIESTRO_GOOGLE_CLIENT_SECRET: ${LIESTRO_GOOGLE_CLIENT_SECRET:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # Loopback only. From outside it is reached through Caddy below or a private network.

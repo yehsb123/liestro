@@ -131,8 +131,9 @@ export function planRestore(manifest: unknown, ledger: unknown, ownerId: string)
 }
 
 /**
- * Backing up, restoring, deleting and exporting one person's data. `backup.ts` does the first two, as
- * functions; nothing implements the other two yet.
+ * Backing up, restoring, deleting and exporting one person's data. `backup.ts` does the first two and
+ * `owner-data.ts` the others, as functions. Erasing works for everything of a person; an item or an area
+ * by itself cannot be erased yet. An export is sent straight to the person and saved nowhere.
  */
 export interface DataLifecycle {
   /** Encrypts everything it writes, the manifest included. */

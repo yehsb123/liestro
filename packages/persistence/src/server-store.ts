@@ -16,6 +16,7 @@ import {
   type OpenResult,
   type RedeemAnswer,
   type SessionChange,
+  type SessionEraser,
   type SessionState,
   type SessionStore,
   type UnsettledExecution,
@@ -99,7 +100,7 @@ export async function ensureServerSchema(sql: Sql): Promise<void> {
   });
 }
 
-export class PgSessionStore implements SessionStore {
+export class PgSessionStore implements SessionStore, SessionEraser {
   constructor(private readonly sql: Sql) {}
 
   /** What comes back is outside data. Its callers parse it with `SessionState` before they act. */
@@ -167,6 +168,17 @@ export class PgSessionStore implements SessionStore {
         AND (NOT ${running ?? false}::boolean OR has_running)
       ORDER BY id`;
     return rows.map((row) => row.id);
+  }
+
+  /** The row is locked first, so a change that is being saved is either erased with it or finds nothing to change. */
+  async erase(sessionId: string, ownerId: string): Promise<boolean> {
+    return this.sql.begin(async (tx): Promise<boolean> => {
+      const held = await tx`SELECT 1 FROM server_sessions WHERE id = ${sessionId} AND owner_id = ${ownerId} FOR UPDATE`;
+      if (held.length === 0) return false;
+      await tx`DELETE FROM server_audit WHERE session_id = ${sessionId}`;
+      await tx`DELETE FROM server_sessions WHERE id = ${sessionId}`;
+      return true;
+    });
   }
 }
 

@@ -4,10 +4,12 @@ import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   DesktopSharing,
+  DeviceKeys,
   EncryptedSecretBroker,
   InMemorySecretVault,
   MockChatModel,
   MockPlanner,
+  SecretValue,
   authenticate,
   createApiHandler,
   createNoticeHub,
@@ -19,12 +21,14 @@ import {
   withNotices,
   WebPush,
   type ApiDeps,
+  type DeviceKeyRecord,
   type DeviceRecord,
   type DeviceView,
   type PushSubscriptionRecord,
   type Schedule,
   type SessionView,
 } from "./index";
+import { createAuthenticator } from "./integration/authenticator";
 import { createWorld } from "./integration/world";
 import { allowTestDoubles } from "./test-doubles";
 
@@ -386,5 +390,116 @@ describe("the way in over HTTP", () => {
     expect([...held.values()]).toMatchObject([{ ownerId: "owner", deviceId: "phone", endpoint }]);
     await owner.ask("POST", "/v1/devices/phone/revoke");
     expect(held.size).toBe(0);
+  });
+
+  it("registers a device's lock, approves with it, and forgets it with the device", async () => {
+    const at = { origin: "https://liestro.example", rpId: "liestro.example" };
+    const lock = createAuthenticator(at);
+    const held = new Map<string, DeviceKeyRecord>();
+    const pairedAt = new Date().toISOString();
+    const keys = new DeviceKeys({
+      store: { put: async (key, record) => void held.set(key, record), get: async (key) => held.get(key), delete: async (key) => held.delete(key) },
+      devices: { get: async () => ({ ownerId: "owner", deviceId: "phone", pairedAt, renewedAt: pairedAt }) },
+      address: at,
+      clock: () => new Date().toISOString(),
+    });
+    const { owner } = await setup(keys.confirm, { deviceKeys: keys });
+    expect((await owner.ask("GET", "/v1/presence")).body).toEqual({ rpId: at.rpId, canRegister: true });
+    const { challenge } = (await owner.ask("POST", "/v1/presence/challenge", { for: "key" })).body;
+    const response = lock.create(challenge);
+    expect((await owner.ask("POST", "/v1/presence", { challenge, response })).status).toBe(201);
+    expect(await owner.ask("POST", "/v1/presence", { challenge, response })).toEqual({ status: 403, body: { code: "key_refused" } });
+
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const { digest } = (await owner.ask("POST", "/v1/sessions/s/tasks", { taskId: "t", ...DELETE })).body.approvals[0];
+    const approve = (assertion: unknown) => owner.ask("POST", "/v1/sessions/s/tasks/t/approve", { digest, assertion });
+    expect((await approve(lock.get("ab".repeat(32)))).status).toBe(403);
+    expect((await approve(lock.get(digest))).body.tasks[0].status).toBe("queued");
+
+    await owner.ask("POST", "/v1/devices/phone/revoke");
+    expect(held.size).toBe(0);
+  });
+
+  it("offers no lock where there is none", async () => {
+    const { owner } = await setup(undefined, { confirmPresence: undefined });
+    expect(await owner.ask("GET", "/v1/presence")).toEqual({ status: 200, body: null });
+    expect((await owner.ask("POST", "/v1/presence/challenge", { for: "key" })).status).toBe(403);
+  });
+
+  it("hands over and erases everything of a person, each only for a proof of its own", async () => {
+    const erased: unknown[] = [];
+    const data: ApiDeps["data"] = {
+      async *export(ownerId) {
+        yield { format: "liestro-export-1", ownerId, createdAt: "2026-12-25T00:00:00.000Z" };
+        yield { end: true, items: 0, skipped: [] };
+      },
+      erase: async (...who) => (erased.push(who), true),
+    };
+    const { owner, stranger } = await setup(async (_actor, assertion, challenge) => assertion === challenge, { data });
+    const proof = async (purpose: string, by = owner) => {
+      const { challenge } = (await by.ask("POST", "/v1/presence/challenge", { for: purpose })).body;
+      return { challenge, assertion: challenge };
+    };
+    expect((await owner.ask("POST", "/v1/erase", {})).status).toBe(403);
+    expect((await owner.ask("POST", "/v1/erase", await proof("export"))).status).toBe(403);
+    expect((await owner.ask("POST", "/v1/erase", await proof("erase", stranger))).status).toBe(403);
+    expect((await owner.ask("POST", "/v1/export", { ...(await proof("export")), assertion: "yes" })).status).toBe(403);
+    expect(erased).toEqual([]);
+
+    const exported = await owner.call("POST", "/v1/export", await proof("export"));
+    expect(exported.headers.get("content-disposition")).toContain("attachment");
+    const lines = (await exported.text()).trimEnd().split("\n").map((line) => JSON.parse(line));
+    expect(lines).toMatchObject([{ ownerId: "owner" }, { end: true }]);
+    expect(await owner.ask("POST", "/v1/erase", await proof("erase"))).toEqual({ status: 200, body: { done: true } });
+    expect(erased).toEqual([["owner", "phone"]]);
+
+    const without = (await setup()).owner;
+    for (const path of ["/v1/export", "/v1/erase"]) expect((await without.ask("POST", path, {})).body).toEqual({ code: "data_off" });
+  });
+
+  it("breaks off an export that fails, so that it does not look whole", async () => {
+    const data: ApiDeps["data"] = {
+      async *export(ownerId) {
+        yield { format: "liestro-export-1", ownerId, createdAt: "2026-12-25T00:00:00.000Z" };
+        throw new Error("a disk that failed");
+      },
+      erase: async () => true,
+    };
+    const { owner } = await setup(undefined, { data });
+    const { challenge } = (await owner.ask("POST", "/v1/presence/challenge", { for: "export" })).body;
+    await expect(owner.call("POST", "/v1/export", { challenge }).then((r) => r.text())).rejects.toThrow();
+  });
+
+  it("signs in to Gmail and keeps what comes back as a secret", async () => {
+    const google: ApiDeps["google"] = {
+      start: () => "https://accounts.google.com/x",
+      finish: async (_actor, { state }) => (state === "good" ? new SecretValue("google-refresh:very-secret") : undefined),
+    };
+    const { owner, stranger } = await setup(undefined, { google });
+    expect((await owner.ask("GET", "/v1/connections")).body).toEqual({ gmail: { available: true, connected: false } });
+    expect((await owner.ask("POST", "/v1/connections/gmail", {})).body).toEqual({ url: "https://accounts.google.com/x" });
+    expect((await owner.ask("POST", "/v1/connections/gmail/finish", { state: "bad", code: "c" })).status).toBe(403);
+    const finished = await owner.ask("POST", "/v1/connections/gmail/finish", { state: "good", code: "c" });
+    expect(finished.status).toBe(201);
+    expect((await owner.ask("GET", "/v1/connections")).body.gmail.connected).toBe(true);
+    expect((await stranger.ask("GET", "/v1/connections")).body.gmail.connected).toBe(false);
+    const listed = (await owner.ask("GET", "/v1/secrets")).body;
+    expect(listed).toMatchObject([{ ref: "gmail", origins: ["https://gmail.googleapis.com"], scope: { actions: ["connector.call"] } }]);
+    expect(JSON.stringify([finished, listed])).not.toContain("very-secret");
+
+    expect((await (await setup()).owner.ask("POST", "/v1/connections/gmail", {})).body).toEqual({ code: "google_off" });
+  });
+
+  it("tells the owner whether the audit trail still holds together", async () => {
+    const { owner, stranger, store } = await setup();
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const records = (await store.listAudit("s")).length;
+    expect((await owner.ask("GET", "/v1/sessions/s/audit/check")).body).toEqual({ ok: true, records });
+    expect((await stranger.ask("GET", "/v1/sessions/s/audit/check")).status).toBe(404);
+
+    const chain = await store.listAuditChain("s");
+    chain[1]!.record.kind = "nothing.happened";
+    store.listAuditChain = async () => chain;
+    expect((await owner.ask("GET", "/v1/sessions/s/audit/check")).body).toEqual({ ok: false, reason: "edited", seq: 2 });
   });
 });

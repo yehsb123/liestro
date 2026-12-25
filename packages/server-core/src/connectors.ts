@@ -43,6 +43,11 @@ export type ConnectorDeps = {
   secrets: SecretBroker;
   /** keeps what the service answered; the text is from outside and not to be trusted */
   saveOutput: (task: RunningTask, text: string, sessionId: string) => Promise<string | undefined>;
+  /**
+   * Turns a saved secret into the token for a service, for sign-ins that keep something else than the
+   * token; see `GoogleSignIn`. Undefined means that there is none and that nothing is to be sent.
+   */
+  tokenFor?: (origin: string, saved: SecretValue) => Promise<SecretValue | undefined>;
 };
 
 /**
@@ -92,7 +97,7 @@ export async function runConnector(
 }
 
 async function call(
-  { secrets, saveOutput }: ConnectorDeps,
+  { secrets, saveOutput, tokenFor = async (_origin, saved) => saved }: ConnectorDeps,
   { transport, worker }: OpenConnector,
   sessionId: string,
   task: RunningTask,
@@ -108,10 +113,21 @@ async function call(
   const request = requestFor(action.call);
   let raw: unknown;
   const lending = { sessionId, taskId: task.id, origin: request.origin, grant, worker: worker.identity };
-  const used = await secrets.use(lending, async (token) => {
-    raw = await transport.send(request, token);
+  let signedOut = false;
+  const used = await secrets.use(lending, async (saved) => {
+    const token = await tokenFor(request.origin, saved);
+    if (!token) {
+      signedOut = true;
+      return false;
+    }
+    try {
+      raw = await transport.send(request, token);
+    } finally {
+      token.clear();
+    }
     return true;
   });
+  if (signedOut) return { ok: false, message: "nothing was sent: signing in to the service failed, sign in again" };
   if (!used.ok) {
     const message = `the service was not reached: ${used.code}`;
     // the one refusal that comes after the transport had the request in its hands

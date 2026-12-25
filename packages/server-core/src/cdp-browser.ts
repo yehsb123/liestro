@@ -1,0 +1,492 @@
+import type { Readable, Writable } from "node:stream";
+import { z } from "zod";
+import type { DriverElement } from "./chromium-browser";
+import type { DriverContext, DriverTab } from "./chromium-launch";
+
+const CALL_MS = 20_000;
+/** What the page says after a click is waited for this long, before it is asked whether it is loading. */
+const SETTLE_MS = 1_000;
+const RETRY_MS = 100;
+const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+const MAX_MATCHES = 2_000;
+const MAX_TEXT = 200_000;
+const MAX_ATTRIBUTE = 2_000;
+/** The world our own functions run in: they see the page's elements, and the page cannot change them. */
+const WORLD = "liestro";
+/** What the program in the worker says when Chromium could not lock its own processes in. */
+export const NO_CHROMIUM_SANDBOX = "Worker.noChromiumSandbox";
+
+/** Everything Chromium sends is data. It is read as this and nothing more. */
+const Message = z.object({
+  id: z.number().int().optional(),
+  method: z.string().optional(),
+  sessionId: z.string().optional(),
+  params: z.unknown().optional(),
+  result: z.unknown().optional(),
+  error: z.unknown().optional(),
+});
+type CdpEvent = { method: string; params: unknown; sessionId?: string };
+
+const Attached = z.object({
+  sessionId: z.string(),
+  targetInfo: z.object({ targetId: z.string(), type: z.string() }),
+});
+const Detached = z.object({ sessionId: z.string() });
+const Frame = z.object({ id: z.string(), parentId: z.string().optional(), loaderId: z.string(), url: z.string(), urlFragment: z.string().optional() });
+const FrameTree = z.object({ frameTree: z.object({ frame: Frame }) });
+const OfFrame = z.object({ frameId: z.string() });
+const Lifecycle = z.object({ frameId: z.string(), loaderId: z.string(), name: z.string() });
+const Moved = z.object({ frameId: z.string(), url: z.string() });
+const Dialog = z.object({ type: z.string() });
+const Navigated = z.object({ loaderId: z.string().optional(), errorText: z.string().optional() });
+const World = z.object({ executionContextId: z.number().int() });
+const Evaluated = z.object({
+  result: z.object({ value: z.unknown().optional(), objectId: z.string().optional() }),
+  exceptionDetails: z.unknown().optional(),
+});
+const Properties = z.object({
+  result: z.array(z.object({ name: z.string(), value: z.object({ objectId: z.string().optional() }).optional() })),
+});
+const Point = z.object({ x: z.number(), y: z.number() }).nullable();
+
+/** Named as Playwright names it, because `ChromiumPlugin` tells it apart by that. */
+class TimeoutError extends Error {
+  override readonly name = "TimeoutError";
+}
+
+type Waiting = { resolve: (result: unknown) => void; reject: (error: Error) => void; sessionId?: string };
+
+/**
+ * Chromium's own protocol over two pipes, one JSON message after the other with a zero byte behind
+ * each. No port is open, so nobody else can reach it. An error never repeats what was sent or what
+ * came back: a password may have been in it.
+ */
+export class CdpConnection {
+  private next = 1;
+  private readonly waiting = new Map<number, Waiting>();
+  private readonly listeners = new Set<(event: CdpEvent) => void>();
+  private parts: Buffer[] = [];
+  private size = 0;
+  private over?: Error;
+  private reason = "Chromium ended";
+  private readonly input: Writable;
+  private readonly output: Readable;
+  /** Resolves when nothing more can come. */
+  readonly ended: Promise<void>;
+
+  constructor({ input, output }: { input: Writable; output: Readable }) {
+    this.input = input;
+    this.output = output;
+    this.ended = new Promise((resolve) => {
+      const end = () => {
+        this.fail(this.reason);
+        resolve();
+      };
+      output.on("end", end);
+      output.on("close", end);
+      output.on("error", end);
+      input.on("error", end);
+    });
+    output.on("data", (chunk: Buffer) => this.take(chunk));
+  }
+
+  on(listener: (event: CdpEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  send(method: string, params: object = {}, options: { sessionId?: string; timeoutMs?: number } = {}): Promise<unknown> {
+    const { sessionId, timeoutMs = CALL_MS } = options;
+    if (this.over) return Promise.reject(this.over);
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(id);
+        reject(new TimeoutError(`${method} took too long`));
+      }, timeoutMs);
+      this.waiting.set(id, {
+        sessionId,
+        resolve: (result) => (clearTimeout(timer), resolve(result)),
+        reject: (error) => (clearTimeout(timer), reject(error)),
+      });
+      this.input.write(`${JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })}\0`);
+    });
+  }
+
+  /** Nothing is answered any more for a tab that is gone. */
+  forget(sessionId: string): void {
+    for (const [id, waiting] of this.waiting) {
+      if (waiting.sessionId !== sessionId) continue;
+      this.waiting.delete(id);
+      waiting.reject(new Error("the tab is gone"));
+    }
+  }
+
+  private fail(why: string): void {
+    this.over ??= new Error(why);
+    for (const { reject } of this.waiting.values()) reject(this.over);
+    this.waiting.clear();
+    this.parts = [];
+  }
+
+  private take(chunk: Buffer): void {
+    if (this.over) return;
+    let rest = chunk;
+    for (let at = rest.indexOf(0); at >= 0; at = rest.indexOf(0)) {
+      const text = Buffer.concat([...this.parts, rest.subarray(0, at)]).toString("utf8");
+      this.parts = [];
+      this.size = 0;
+      rest = rest.subarray(at + 1);
+      this.read(text);
+      if (this.over) return;
+    }
+    this.size += rest.length;
+    if (this.size > MAX_MESSAGE_BYTES) {
+      this.fail("Chromium sent too much at once");
+      this.output.destroy();
+      return;
+    }
+    if (rest.length > 0) this.parts.push(rest);
+  }
+
+  private read(text: string): void {
+    let message: z.infer<typeof Message>;
+    try {
+      message = Message.parse(JSON.parse(text));
+    } catch {
+      this.fail("Chromium sent something that cannot be read");
+      this.output.destroy();
+      return;
+    }
+    const { id, method, params, sessionId, result, error } = message;
+    if (id !== undefined) {
+      const waiting = this.waiting.get(id);
+      this.waiting.delete(id);
+      if (error !== undefined) waiting?.reject(new Error("Chromium refused a command"));
+      else waiting?.resolve(result);
+    } else if (method === NO_CHROMIUM_SANDBOX) {
+      this.reason = "Chromium cannot make its own sandbox on this machine, see docs/INSTALL_SERVER.md";
+    } else if (method !== undefined) {
+      for (const listener of this.listeners) listener({ method, params, sessionId });
+    }
+  }
+}
+
+/** One tab. `start` has to be awaited before anything else is asked of it. */
+class CdpPage implements DriverTab {
+  private frameId = "";
+  private address = "about:blank";
+  /** the document that is shown, and the last one that had been read to its end */
+  private loader = "";
+  private loadedLoader = "";
+  private loading = false;
+  private readonly shown = new Set<string>();
+  private readonly watchers = new Set<() => void>();
+
+  constructor(
+    private readonly connection: CdpConnection,
+    readonly sessionId: string,
+    readonly targetId: string,
+  ) {}
+
+  send(method: string, params: object = {}, timeoutMs?: number): Promise<unknown> {
+    return this.connection.send(method, params, { sessionId: this.sessionId, timeoutMs });
+  }
+
+  /** The tab may be waiting for us, and answers some of these only once it goes on. */
+  async start(): Promise<void> {
+    const [, tree] = await Promise.all([
+      this.send("Page.enable"),
+      this.send("Page.getFrameTree"),
+      this.send("Page.setLifecycleEventsEnabled", { enabled: true }),
+      // A service worker would answer in place of the site. None is asked, and none can be registered.
+      this.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }),
+      this.send("Network.setBypassServiceWorker", { bypass: true }),
+      this.send("Page.addScriptToEvaluateOnNewDocument", { source: NO_SERVICE_WORKER }),
+      this.send("Runtime.runIfWaitingForDebugger"),
+    ]);
+    const { frame } = FrameTree.parse(tree).frameTree;
+    if (this.frameId === "") this.show(frame);
+  }
+
+  hear({ method, params }: CdpEvent): void {
+    if (method === "Page.frameNavigated") {
+      const { frame } = z.object({ frame: Frame }).parse(params);
+      if (frame.parentId === undefined) this.show(frame);
+    } else if (method === "Page.navigatedWithinDocument") {
+      const { frameId, url } = Moved.parse(params);
+      if (frameId === this.frameId) this.address = url;
+    } else if (method === "Page.lifecycleEvent") {
+      const { frameId, loaderId, name } = Lifecycle.parse(params);
+      if (frameId === this.frameId && name === "DOMContentLoaded") {
+        this.loadedLoader = loaderId;
+        this.loading = false;
+      }
+    } else if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading") {
+      if (OfFrame.parse(params).frameId === this.frameId) this.loading = method === "Page.frameStartedLoading";
+    } else if (method === "Page.javascriptDialogOpening") {
+      // nobody is there to answer, so the answer is no, except to "leave this page?"
+      const accept = Dialog.parse(params).type === "beforeunload";
+      void this.send("Page.handleJavaScriptDialog", { accept }).catch(() => undefined);
+    }
+    for (const watcher of this.watchers) watcher();
+  }
+
+  url(): string {
+    return this.address;
+  }
+
+  async title(): Promise<string> {
+    const { result } = await this.evaluate(`document.title.slice(0, ${MAX_ATTRIBUTE})`);
+    return z.string().parse(result.value);
+  }
+
+  async goto(url: string, { timeout }: { timeout: number }): Promise<void> {
+    const deadline = Date.now() + timeout;
+    // what Chromium says went wrong may quote the address, which may hold something private
+    const { loaderId, errorText } = Navigated.parse(await this.send("Page.navigate", { url }, timeout));
+    if (errorText) throw new Error("the page could not be opened");
+    if (loaderId === undefined) return; // only the part after the # is another
+    // a page may lead on to the next one before it is there itself
+    const there = () => this.shown.has(loaderId) && this.loadedLoader === this.loader;
+    if (!(await this.until(there, deadline))) throw new TimeoutError("the page took too long");
+  }
+
+  async $$(selector: string): Promise<DriverElement[]> {
+    const found = await this.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).slice(0, ${MAX_MATCHES})`);
+    const list = z.string().parse(found.result.objectId);
+    const { result } = Properties.parse(await this.send("Runtime.getProperties", { objectId: list, ownProperties: true }));
+    return result.flatMap(({ name, value }) => (/^\d+$/.test(name) && value?.objectId ? [new CdpElement(this, value.objectId)] : []));
+  }
+
+  async close(): Promise<void> {
+    await this.connection.send("Target.closeTarget", { targetId: this.targetId });
+  }
+
+  /** After a click: a page that began to load is given until `deadline`, because closing it would cut it off. */
+  async settle(deadline: number): Promise<void> {
+    await pause(SETTLE_MS);
+    await this.until(() => !this.loading, deadline);
+  }
+
+  /** `source` is one of ours. Nothing a page or a model wrote is ever put into it. */
+  private async evaluate(source: string): Promise<z.infer<typeof Evaluated>> {
+    const world = await this.send("Page.createIsolatedWorld", { frameId: this.frameId, worldName: WORLD });
+    const { executionContextId } = World.parse(world);
+    return answered(await this.send("Runtime.evaluate", { expression: source, contextId: executionContextId }));
+  }
+
+  private show({ id, loaderId, url, urlFragment = "" }: z.infer<typeof Frame>): void {
+    this.frameId = id;
+    this.loader = loaderId;
+    this.shown.add(loaderId);
+    this.address = url + urlFragment;
+  }
+
+  private until(test: () => boolean, deadline: number): Promise<boolean> {
+    if (test()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = (result: boolean) => {
+        clearTimeout(timer);
+        this.watchers.delete(watcher);
+        resolve(result);
+      };
+      const watcher = () => {
+        if (test()) done(true);
+      };
+      const timer = setTimeout(() => done(false), Math.max(0, deadline - Date.now()));
+      this.watchers.add(watcher);
+    });
+  }
+}
+
+class CdpElement implements DriverElement {
+  constructor(
+    private readonly page: CdpPage,
+    private readonly objectId: string,
+  ) {}
+
+  async getAttribute(name: string): Promise<string | null> {
+    return z.string().nullable().parse(await this.call(GET_ATTRIBUTE, [name]));
+  }
+
+  async innerText(): Promise<string> {
+    return z.string().parse(await this.call(INNER_TEXT));
+  }
+
+  async isVisible(): Promise<boolean> {
+    return z.boolean().parse(await this.call(IS_VISIBLE));
+  }
+
+  /**
+   * Press the element with the mouse, in its middle, and only while it is what lies there on top. That
+   * is asked again once the mouse is over it, because a page may react to that by moving something.
+   */
+  async click({ timeout }: { timeout: number }): Promise<void> {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      const point = Point.parse(await this.call(WHERE_TO_CLICK));
+      if (point) {
+        await this.mouse("mouseMoved", point);
+        const still = Point.parse(await this.call(WHERE_TO_CLICK));
+        if (still?.x === point.x && still.y === point.y) {
+          await this.mouse("mousePressed", point);
+          await this.mouse("mouseReleased", point);
+          return this.page.settle(deadline);
+        }
+      }
+      if (Date.now() > deadline) throw new TimeoutError("the element could not be clicked");
+      await pause(RETRY_MS);
+    }
+  }
+
+  async fill(text: string, { timeout }: { timeout: number }): Promise<void> {
+    if ((await this.call(FILL, [text], timeout)) !== true) throw new Error("the field cannot be filled in");
+  }
+
+  private async mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", point: { x: number; y: number }): Promise<void> {
+    const button = type === "mouseMoved" ? {} : { button: "left", clickCount: 1 };
+    await this.page.send("Input.dispatchMouseEvent", { type, ...point, ...button });
+  }
+
+  /** `source` is one of the functions below; what was approved goes in as an argument, never as code. */
+  private async call(source: string, values: readonly string[] = [], timeoutMs?: number): Promise<unknown> {
+    const args = values.map((value) => ({ value }));
+    const params = { objectId: this.objectId, functionDeclaration: source, arguments: args, returnByValue: true };
+    return answered(await this.page.send("Runtime.callFunctionOn", params, timeoutMs)).result.value;
+  }
+}
+
+/** A browser with its tabs, as far as `createBrowserLauncher` looks at one. */
+export class CdpBrowser implements DriverContext {
+  private readonly tabs = new Map<string, CdpPage>();
+  private readonly starting: Promise<void>[] = [];
+  private onPage?: (page: DriverTab) => void;
+
+  private constructor(private readonly connection: CdpConnection) {
+    connection.on((event) => this.hear(event));
+  }
+
+  static async connect(connection: CdpConnection): Promise<CdpBrowser> {
+    const browser = new CdpBrowser(connection);
+    await connection.send("Browser.setDownloadBehavior", { behavior: "deny" });
+    // the tabs that are there are announced before this is answered; one that comes later waits for us
+    await connection.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+    await Promise.all(browser.starting);
+    return browser;
+  }
+
+  pages(): DriverTab[] {
+    return [...this.tabs.values()];
+  }
+
+  async newPage(): Promise<DriverTab> {
+    const created = await this.connection.send("Target.createTarget", { url: "about:blank" });
+    const { targetId } = z.object({ targetId: z.string() }).parse(created);
+    const tab = [...this.tabs.values()].find((t) => t.targetId === targetId);
+    if (!tab) throw new Error("the new tab did not come");
+    await Promise.all(this.starting);
+    return tab;
+  }
+
+  /** From then on a new tab is handed over as it is: it has loaded nothing, and never does if it is closed. */
+  on(_event: "page", listener: (page: DriverTab) => void): void {
+    this.onPage = listener;
+  }
+
+  /** Resolves when Chromium has written down its profile and is gone. */
+  async close(): Promise<void> {
+    await this.connection.send("Browser.close");
+    await this.connection.ended;
+  }
+
+  private hear(event: CdpEvent): void {
+    try {
+      this.handle(event);
+    } catch {
+      // an event that does not look as it should is left out; what waits for it runs out of time
+    }
+  }
+
+  private handle(event: CdpEvent): void {
+    if (event.method === "Target.attachedToTarget") {
+      const { sessionId, targetInfo } = Attached.parse(event.params);
+      if (targetInfo.type !== "page") return; // a worker without a page stays where it waits
+      const tab = new CdpPage(this.connection, sessionId, targetInfo.targetId);
+      this.tabs.set(sessionId, tab);
+      if (this.onPage) return this.onPage(tab);
+      const started = tab.start();
+      started.catch(() => undefined); // whoever waits for it is told as well
+      this.starting.push(started);
+    } else if (event.method === "Target.detachedFromTarget") {
+      const { sessionId } = Detached.parse(event.params);
+      this.tabs.delete(sessionId);
+      this.connection.forget(sessionId);
+    } else if (event.sessionId !== undefined) {
+      this.tabs.get(event.sessionId)?.hear(event);
+    }
+  }
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function answered(raw: unknown): z.infer<typeof Evaluated> {
+  const evaluated = Evaluated.parse(raw);
+  // what was thrown may quote the page
+  if (evaluated.exceptionDetails !== undefined) throw new Error("the page did not answer as it should");
+  return evaluated;
+}
+
+// What runs in the page. Each is a constant, and `this` is the element.
+
+const NO_SERVICE_WORKER = `if (navigator.serviceWorker) {
+  navigator.serviceWorker.register = () => Promise.reject(new Error("not available"));
+}`;
+
+const GET_ATTRIBUTE = `function (name) {
+  const value = this.getAttribute(name);
+  return value === null ? null : value.slice(0, ${MAX_ATTRIBUTE});
+}`;
+
+const INNER_TEXT = `function () {
+  return String(this.innerText ?? this.textContent ?? "").slice(0, ${MAX_TEXT});
+}`;
+
+const IS_VISIBLE = `function () {
+  if (!this.isConnected || getComputedStyle(this).visibility !== "visible") return false;
+  const box = this.getBoundingClientRect();
+  return box.width > 0 && box.height > 0;
+}`;
+
+const WHERE_TO_CLICK = `function () {
+  if (!this.isConnected || this.disabled) return null;
+  this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  // a link that goes over two lines has nothing of itself in the middle of both
+  const box = Array.from(this.getClientRects()).find((b) => b.width > 0 && b.height > 0);
+  if (!box) return null;
+  const x = box.left + box.width / 2;
+  const y = box.top + box.height / 2;
+  const top = document.elementFromPoint(x, y);
+  return top && this.contains(top) ? { x, y } : null;
+}`;
+
+/** The value is set past whatever the page put in the way, and then the page is told of it. */
+const FILL = `function (text) {
+  if (!this.isConnected || this.disabled || this.readOnly) return false;
+  this.scrollIntoView({ block: "center", behavior: "instant" });
+  this.focus();
+  if (this instanceof HTMLSelectElement) {
+    const option = Array.from(this.options).find((o) => o.value === text || o.label.trim() === text);
+    if (!option || option.disabled) return false;
+    this.value = option.value;
+  } else if (this instanceof HTMLTextAreaElement) {
+    this.value = text;
+  } else {
+    if (!(this instanceof HTMLInputElement) || /^(checkbox|radio|file|button|submit|reset|image|hidden)$/.test(this.type)) return false;
+    this.value = text;
+    if (this.value !== text) return false; // a date that is none, for example
+  }
+  this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  this.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}`;
