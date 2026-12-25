@@ -104,6 +104,40 @@ function alreadyFolded(eventId: string): { accepted: true; eventId: string; dupl
   return { accepted: true, eventId, duplicate: true };
 }
 
+/** The name in a Host header or a setting, without its port and spelled one way; nothing if it is not one. */
+function hostName(value: string): string | undefined {
+  // a URL would read these as a path, a query or a login, and find a different name behind them
+  if (!value || /[\s/\\?#@*%]/.test(value)) return undefined;
+  try {
+    return new URL(`http://${value}`).hostname;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The names this runtime answers to.
+ *
+ * A page can point its own name at 127.0.0.1. Its reads are then same-origin and carry no Origin
+ * for the list below to refuse, and without a token nothing else stood in the way. What such a
+ * request cannot hide is the name it was sent to.
+ *
+ * A setting that is not a host stops the start: skipped, it would look like a host that was let in.
+ */
+function hostCheck(env: NodeJS.ProcessEnv, origins: Iterable<string>): (host: string | undefined) => boolean {
+  const names = new Set(["localhost", "[::1]"]);
+  for (const origin of origins) if (URL.canParse(origin)) names.add(new URL(origin).hostname);
+  for (const entry of (env.DM_ALLOWED_HOSTS ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    const name = hostName(entry);
+    if (!name) throw new Error(`DM_ALLOWED_HOSTS: ${JSON.stringify(entry)} is not a host name`);
+    names.add(name);
+  }
+  return (host) => {
+    const name = hostName(host ?? "");
+    return name !== undefined && (names.has(name) || /^127(\.\d+){3}$/.test(name));
+  };
+}
+
 export async function buildServer(options: BuildOptions = {}): Promise<BuildResult> {
   // The router refuses a path parameter longer than this before any handler sees it. Left at the
   // framework default it was a hundred, below what a session name may be — so a session that could
@@ -138,8 +172,10 @@ export async function buildServer(options: BuildOptions = {}): Promise<BuildResu
     (process.env.DM_ALLOWED_ORIGINS ?? "http://localhost:3000,http://127.0.0.1:3000").split(",").map((s) => s.trim()).filter(Boolean),
   );
   const originAllowed = (o: string | undefined): boolean => !!o && (allowedOrigins.has(o) || o.startsWith("chrome-extension://"));
+  const hostAllowed = hostCheck(process.env, allowedOrigins);
   const token = process.env.DM_INGEST_TOKEN;
   app.addHook("onRequest", async (req, reply) => {
+    if (!hostAllowed(req.headers.host)) return reply.code(403).send({ error: "host not allowed" });
     const origin = req.headers.origin;
     if (originAllowed(origin)) {
       reply.header("access-control-allow-origin", origin!);
