@@ -373,14 +373,31 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const { challenge, assertion } = await call.body(NewDevice);
       const asked = challenge !== undefined && challenges.take(call.actor, challenge);
       if (!asked || !(await present(call.actor, assertion, challenge))) return refusal("presence_required");
-      return { status: 201, body: { code: pairings.offer(call.actor.id, call.actor.deviceId), expiresInMs: PAIRING_TTL_MS } };
+      // unlocking takes as long as the person does, and the device may have been cut off in the meantime
+      const cutOff = await callerFault(contextOf(call), "");
+      if (cutOff) return refusal(cutOff);
+      const code = pairings.offer(call.actor.id, call.actor.deviceId);
+      // or while that answer was on its way, with its codes withdrawn before this one was made
+      const late = await callerFault(contextOf(call), "");
+      if (late) {
+        if (call.actor.deviceId !== undefined) pairings.withdraw(call.actor.id, call.actor.deviceId);
+        return refusal(late);
+      }
+      return { status: 201, body: { code, expiresInMs: PAIRING_TTL_MS } };
     },
     // the credential says which device it is, and the invitation inside says that it was paired just now
     "POST /v1/devices/lock": async (call) => {
       const registration = await call.body(z.unknown());
       const { id: ownerId, deviceId } = call.actor;
       const enrolled = deviceId !== undefined && (await deps.passkeys?.enrol({ ownerId, deviceId }, registration)) === true;
-      return enrolled ? { status: 201, body: {} } : { status: 403, body: { code: "lock_refused" } };
+      if (!enrolled) return { status: 403, body: { code: "lock_refused" } };
+      // it may have been cut off, and its lock forgotten, before this one was saved
+      const fault = await callerFault(contextOf(call), "");
+      if (fault) {
+        await deps.passkeys?.forget({ ownerId, deviceId });
+        return refusal(fault);
+      }
+      return { status: 201, body: {} };
     },
     "POST /v1/devices/:a/revoke": async ({ actor }, deviceId) => {
       const result = await deps.revoke({ kind: "device", userId: actor.id, deviceId }, actor);

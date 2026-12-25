@@ -16,6 +16,7 @@ import {
   encodeCredential,
   revokeAccess,
   signIdentity,
+  subjectKey,
   vapidKey,
   withNotices,
   WebPush,
@@ -392,8 +393,8 @@ describe("the way in over HTTP", () => {
   });
 });
 
-/** The same, with devices whose locks are checked for real. */
-async function setupWithLocks() {
+/** The same, with devices whose locks are checked for real. `beforeEnrol` runs while an enrolment is on its way. */
+async function setupWithLocks(beforeEnrol: () => Promise<unknown> = async () => undefined) {
   const site = { rpId: "liestro.example", origin: "https://liestro.example" };
   const kept = new Map<string, PasskeyRecord>();
   const passkeys = createPasskeys({
@@ -401,7 +402,8 @@ async function setupWithLocks() {
     store: { put: async (key, record) => void kept.set(key, record), get: async (key) => kept.get(key), delete: async (key) => kept.delete(key) },
     clock: () => new Date().toISOString(),
   });
-  const made = await setup(passkeys.confirm, { passkeys });
+  const enrol: typeof passkeys.enrol = async (device, registration) => (await beforeEnrol(), passkeys.enrol(device, registration));
+  const made = await setup(passkeys.confirm, { passkeys: { ...passkeys, enrol } });
   const pair = async (code: string) => {
     const { body } = await made.as(undefined).ask("POST", "/v1/pair", { code });
     return { ...body, ...made.as(body.credential) };
@@ -458,9 +460,49 @@ describe("a device's lock over HTTP", () => {
     });
   });
 
+  it("keeps no lock of a device that is cut off while it enrols", async () => {
+    let cutOff = async (): Promise<unknown> => undefined;
+    const { owner, pairings, pair, newPhone, kept } = await setupWithLocks(() => cutOff());
+    const device = await pair(pairings.offer("owner"));
+    cutOff = () => owner.ask("POST", `/v1/devices/${device.deviceId}/revoke`);
+    expect((await device.ask("POST", "/v1/devices/lock", newPhone().register(device.lock.challenge))).status).toBe(401);
+    expect(kept.size).toBe(0);
+  });
+
   it("offers no lock where the server cannot check one", async () => {
     const { as, owner, pairings } = await setup(undefined, { confirmPresence: undefined });
     expect((await as(undefined).ask("POST", "/v1/pair", { code: pairings.offer("owner") })).body).not.toHaveProperty("lock");
     expect((await owner.ask("POST", "/v1/devices/lock", {})).status).toBe(403);
+  });
+});
+
+describe("a device that is cut off while it adds another", () => {
+  /** `cutOff` is called at the moment the test is about. */
+  async function race(when: "unlocking" | "checking") {
+    let cutOff = async (): Promise<unknown> => undefined;
+    let armed = false;
+    const revoked = new Set<string>();
+    const { keys, clock, ...made } = await setup(async () => (when === "unlocking" ? await cutOff() : (armed = true), true), {
+      authenticate: (credential) => {
+        const isRevoked = async (_id: string, subjects: readonly string[]) => {
+          const answer = subjects.some((subject) => revoked.has(subject));
+          // the ledger has answered, and the device is cut off before the answer arrives
+          if (armed) {
+            armed = false;
+            await cutOff();
+          }
+          return answer;
+        };
+        return authenticate(credential, { keys, isRevoked }, clock());
+      },
+      revoke: async () => (revoked.add(subjectKey({ kind: "device", userId: "owner", deviceId: "phone" })), { ok: true, sessions: [], pending: [] }),
+    });
+    const tablet = made.as(encodeCredential(made.pairings.renew("owner", "tablet")));
+    cutOff = () => tablet.ask("POST", "/v1/devices/phone/revoke");
+    return made.offer();
+  }
+
+  it.each(["unlocking", "checking"] as const)("gets no code when that happens during %s", async (when) => {
+    expect(await race(when)).toEqual({ status: 401, body: { code: "identity_revoked" } });
   });
 });
