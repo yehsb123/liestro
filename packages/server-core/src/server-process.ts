@@ -69,6 +69,34 @@ export type RunningServer = {
 type Worker = { close(): Promise<void> };
 type Hold = <T extends Worker>(opening: Promise<T>) => Promise<T>;
 
+/**
+ * The same store, which is told once why a task cannot start and not again at every sweep. The pump
+ * tries a queued task for as long as it is queued, because its worker may come back, and a read has no
+ * approval that would lapse and end that. Another reason is written down, and so is the same one after
+ * a restart.
+ */
+function withoutRepeats(store: SessionStore): SessionStore {
+  const lastRefusal = new Map<string, unknown>();
+  return {
+    load: (sessionId) => store.load(sessionId),
+    listAudit: (sessionId) => store.listAudit(sessionId),
+    listAuditChain: (sessionId) => store.listAuditChain(sessionId),
+    list: (filter) => store.list(filter),
+    commit: async (change) => {
+      const [record, ...more] = change.audit;
+      const { command, taskId, code } = record?.detail ?? {};
+      const key = JSON.stringify([change.state.session.id, taskId]);
+      const refusal = more.length === 0 && record?.kind === "command.refused" && command === "task.start";
+      // nothing is lost by not saving it: a refusal changes no more than the number of the last record
+      if (refusal && lastRefusal.get(key) === code) return true;
+      const saved = await store.commit(change);
+      if (saved && refusal) lastRefusal.set(key, code);
+      else if (saved && record?.kind === "task.status_changed") lastRefusal.delete(key);
+      return saved;
+    },
+  };
+}
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
@@ -84,10 +112,14 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
   const outside = deps.connectors?.sandbox === undefined || deps.connectors.sandbox === sandbox ? deps.connectors : undefined;
   if (deps.connectors && !outside) say(`calls to services outside are refused: they need ${deps.connectors.sandbox}`);
 
+  const named = new Set<string>();
   const cleanUp = async (): Promise<string[]> => {
     const { failures, unknown, orphans } = await reconcile({ sessions, ledger, clock, containers: host, system: await deps.system() });
     if (unknown.length > 0) say(`tasks with an unknown outcome: ${unknown.join(", ")}`);
     if (orphans.length > 0) say(`forgotten workers removed: ${orphans.join(", ")}`);
+    const unreadable = ((await host.unreadable?.()) ?? []).filter((workerId) => !named.has(workerId));
+    if (unreadable.length > 0) say(`workers that cannot be cleared away, their records cannot be read: ${unreadable.join(", ")}`);
+    for (const workerId of unreadable) named.add(workerId);
     return failures;
   };
   const failures = await cleanUp();
@@ -112,6 +144,7 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
 
   /** The tasks being run, each with the workers it has opened. */
   const jobs = new Map<Promise<DispatchResult>, Worker[]>();
+  const quiet = withoutRepeats(sessions);
 
   const carryOut = async (sessionId: string, taskId: string, hold: Hold): Promise<DispatchResult> => {
     let release: (() => void) | undefined;
@@ -124,23 +157,23 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
         // before any worker is opened, so the task stays in the queue
         if (!release) {
           const context = { now: clock(), actor: run.actor };
-          return await recordRefusal(sessions, sessionId, "resource_busy", { command: "task.start", taskId }, context);
+          return await recordRefusal(quiet, sessionId, "resource_busy", { command: "task.start", taskId }, context);
         }
       }
       if (browsers && action && BROWSER_ACTIONS.some((kind) => kind === action.kind)) {
         const held: BrowserHost = { open: (id) => hold(browsers.open(id)) };
-        return await runInBrowser(sessions, held, sessionId, taskId, { ...run, authority: host.deps.authority }, secrets);
+        return await runInBrowser(quiet, held, sessionId, taskId, { ...run, authority: host.deps.authority }, secrets);
       }
       if (outside && secrets && action?.kind === "connector.call") {
         const { host: from, saveOutput } = outside;
         const connectors: ConnectorHost = { open: (id) => hold(from.open(id)) };
         const calls: ConnectorDeps = { connectors, secrets, saveOutput };
-        return await runConnector(sessions, calls, sessionId, taskId, { ...run, authority: host.deps.authority });
+        return await runConnector(quiet, calls, sessionId, taskId, { ...run, authority: host.deps.authority });
       }
       const tool = action && tools.find((t) => t.handles.includes(action.kind));
       if (!tool) {
         const code = action ? "sandbox_unavailable" : "task_not_found";
-        return await recordRefusal(sessions, sessionId, code, { command: "task.start", taskId }, { now: clock(), actor: run.actor });
+        return await recordRefusal(quiet, sessionId, code, { command: "task.start", taskId }, { now: clock(), actor: run.actor });
       }
       const held: SandboxHost = {
         deps: host.deps,
@@ -148,7 +181,7 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
         remove: (workerId) => host.remove(workerId),
         open: (id, wanted, ownerId) => hold(host.open(id, wanted, ownerId)),
       };
-      return await runInSandbox(sessions, held, tool, sessionId, taskId, run);
+      return await runInSandbox(quiet, held, tool, sessionId, taskId, run);
     } catch {
       return { ok: false, code: "check_failed" };
     } finally {

@@ -13,6 +13,8 @@ export interface WorkerContainers {
   list(): Promise<WorkerContainer[]>;
   /** Resolves only when the container is gone. */
   remove(workerId: string): Promise<void>;
+  /** Workers `list` leaves out, because what was written down about them cannot be read. */
+  unreadable?(): Promise<string[]>;
 }
 
 export type ReconcileReport = {

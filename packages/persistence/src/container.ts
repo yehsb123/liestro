@@ -23,9 +23,18 @@ export function addressesFromHosts(env: Env): void {
   env.LIESTRO_SPACE_URL ??= `https://${spaces}`;
 }
 
-/** Web push needs a contact from a person and a key from nobody. The key is kept with the others. */
+/**
+ * Web push needs a contact from a person and a key from nobody. The key is kept with the others.
+ *
+ * It also stays in the file when the contact is taken out again, because a new one would end every
+ * subscription. The server does not start on a key without a contact, so it is not told of it then.
+ */
 export function ensurePushKey(env: Env, settingsFile: string): void {
-  if (!env.LIESTRO_PUSH_CONTACT?.trim() || env.LIESTRO_KEY_PUSH?.trim()) return;
+  if (!env.LIESTRO_PUSH_CONTACT?.trim()) {
+    delete env.LIESTRO_KEY_PUSH;
+    return;
+  }
+  if (env.LIESTRO_KEY_PUSH?.trim()) return;
   const key = randomBytes(32).toString("hex");
   appendFileSync(settingsFile, `\nLIESTRO_KEY_PUSH=${key}\n`);
   env.LIESTRO_KEY_PUSH = key;

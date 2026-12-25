@@ -101,6 +101,17 @@ describe("a risky task", () => {
     expect(s.approval("t")?.status).toBe("pending");
   });
 
+  it("answers a stranger the same whatever they send, so that nothing tells them there is a session", () => {
+    const s = session();
+    for (const command of [{ type: "secret text" }, { type: "session.ready" }, { type: "session.pause" }]) {
+      expect(s.send({ kind: "user", id: "stranger" }, command), command.type).toBe("not_owner");
+      expect(s.audit.at(-1)?.detail).toMatchObject({ code: "not_owner" });
+    }
+    expect(JSON.stringify(s.audit)).not.toContain("secret text");
+    expect(s.send(owner, { type: "secret text" })).toBe("invalid_command");
+    expect(s.send(owner, { type: "session.ready" })).toBe("actor_not_allowed");
+  });
+
   it("stays refused after a no", () => {
     const s = session();
     s.submit("t", SEND);

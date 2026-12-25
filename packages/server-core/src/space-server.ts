@@ -104,6 +104,8 @@ export function createSpaceHandler(deps: SpaceServerDeps) {
     if (!link) return undefined;
     if (link.previewUntil && !(Date.parse(deps.clock()) < Date.parse(link.previewUntil))) return undefined;
     const state = SessionState.parse(await deps.sessions.load(link.sessionId));
+    // a stopped session takes no `space.delete` any more, so ending it is what takes its pages down
+    if (state.session.status === "stopped") return undefined;
     const space = spacesOf(state).find((s) => s.name === link.name);
     const ref = link.previewUntil ? space?.draftRef : space?.publishedRef;
     const text = ref && (await deps.readOutput(link.sessionId, ref));

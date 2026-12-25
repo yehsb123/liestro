@@ -65,10 +65,11 @@ docker compose --profile server up -d           # 연결한 뒤 이름 없이 �
 
 키 9개와 설치 번호는 처음 시작할 때 자동으로 만들어 `liestro_keys` 볼륨에 둡니다. 웹 푸시 키는
 `LIESTRO_PUSH_CONTACT` 를 적으면 만듭니다. **키를 잃으면 저장한 자격증명과 개인 백업을 열 수 없습니다.** 처음 띄운 뒤
-이 장비 밖에 복사해 둡니다.
+이 장비 밖에 복사해 둡니다. 저장소 폴더 안에는 두지 않습니다. 이미지를 빌드하거나 커밋할 때 키가 섞일 수 있습니다.
 
 ```bash
-docker compose --profile server cp server:/etc/liestro/server.env ./server.env
+mkdir -p -m 700 ~/liestro-keep
+docker compose --profile server cp server:/etc/liestro/server.env ~/liestro-keep/server.env
 ```
 
 ### 특권 컨테이너로 띄웁니다
@@ -129,17 +130,19 @@ docker compose start runtime
 ```bash
 docker compose --profile server stop server
 docker compose --profile server run --rm server backup create <이름> /backups/<이름>-1.bak
-docker compose --profile server cp server:/var/lib/liestro/control/deletions ./deletions
+mkdir -p -m 700 ~/liestro-keep
+docker compose --profile server cp server:/var/lib/liestro/control/deletions ~/liestro-keep/deletions
 docker compose --profile server start server
 ```
 
 삭제 기록(`deletions`)은 백업과 다른 곳에 둡니다. 삭제한 것이 없으면 이 폴더가 아직 없을 수 있습니다. 새 장비로 옮길
-때는 서버를 처음 띄우기 전에 보관한 키를 볼륨에 넣고, 같은 방법으로 삭제 기록도 넣은 뒤 `restore` 를 실행합니다.
+때는 보관한 키와 삭제 기록을 새 장비의 `~/liestro-keep` 에 옮깁니다. 서버를 처음 띄우기 전에 키를 볼륨에 넣고, 같은
+방법으로 삭제 기록도 넣은 뒤 `restore` 를 실행합니다.
 
 ```bash
-docker compose --profile server run --rm -v "$PWD/server.env:/tmp/server.env:ro" --entrypoint sh server \
+docker compose --profile server run --rm -v "$HOME/liestro-keep/server.env:/tmp/server.env:ro" --entrypoint sh server \
   -c 'install -m 600 /tmp/server.env /etc/liestro/server.env'
-docker compose --profile server run --rm -v "$PWD/deletions:/tmp/deletions:ro" --entrypoint sh server \
+docker compose --profile server run --rm -v "$HOME/liestro-keep/deletions:/tmp/deletions:ro" --entrypoint sh server \
   -c 'mkdir -p /var/lib/liestro/control && cp -r /tmp/deletions /var/lib/liestro/control/'
 docker compose --profile server run --rm server backup restore <이름> /backups/<이름>-1.bak
 ```
@@ -149,7 +152,8 @@ docker compose --profile server run --rm server backup restore <이름> /backups
 ### 데이터베이스 비밀번호
 
 기본값은 `dm` 이고 자동으로 만들지 않습니다. 이미 있는 볼륨과 `pnpm runtime` 이 이 값을 쓰기 때문입니다. 여러 사람이
-로그인하는 장비라면 **처음 띄우기 전에** `.env` 에 적습니다. 값은 `openssl rand -hex 24` 로 만듭니다.
+로그인하는 장비라면 **처음 띄우기 전에** `.env` 에 적습니다. 값은 `openssl rand -hex 24` 로 만듭니다. 접속 주소에
+그대로 들어가므로 영문자와 숫자만 씁니다.
 
 ## 이미지 태그와 레지스트리
 
@@ -172,7 +176,7 @@ docker compose --profile server run --rm server backup restore <이름> /backups
 echo "$GHCR_TOKEN" | docker login ghcr.io -u <계정> --password-stdin   # write:packages 권한
 export LIESTRO_IMAGE_PREFIX=ghcr.io/<계정>/liestro LIESTRO_VERSION=0.1.0
 docker compose --profile server build --pull
-docker run --rm --entrypoint find $LIESTRO_IMAGE_PREFIX-runtime:$LIESTRO_VERSION /app -name '.env*' -not -path '*/node_modules/*'
+docker run --rm --entrypoint find $LIESTRO_IMAGE_PREFIX-runtime:$LIESTRO_VERSION /app \( -name '.env*' -o -name server.env \) -not -path '*/node_modules/*'
 docker compose --profile server push runtime web server
 ```
 

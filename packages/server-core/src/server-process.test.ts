@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   MemorySearchOutput,
   OutputFiles,
+  SurfaceLocks,
   memoryTool,
   sandboxProfileOf,
   signIsolation,
@@ -123,6 +124,14 @@ describe("starting a server", () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(list).toHaveBeenCalledTimes(calls);
   });
+
+  it("starts although the record of a worker cannot be read, and says so once", async () => {
+    const { deps, list, said } = setup();
+    const candidates = deps.candidates.map((c) => ({ ...c, host: { ...c.host, unreadable: async () => ["b-broken"] } }));
+    server = await startServer({ ...deps, candidates, reconcileEveryMs: 5 });
+    await until("it cleaned up a few times", async () => list.mock.calls.length > 3);
+    expect(said.filter((line) => line.includes("b-broken"))).toHaveLength(1);
+  });
 });
 
 describe("a running server", () => {
@@ -202,6 +211,57 @@ describe("a running server", () => {
     expect(await server.run("s", "page")).toEqual({ ok: false, code: "sandbox_unavailable" });
     expect(await server.run("s", "nothing")).toEqual({ ok: false, code: "task_not_found" });
     expect((await world.task("s", "page"))?.status).toBe("queued");
+  });
+
+  it("writes down once that there is no worker for a read, however often it is tried, and still runs it later", async () => {
+    const { world, deps } = setup();
+    const people = await world.openFor("s");
+    await people.send(people.agent, { type: "task.submit", taskId: "page", action: { kind: "browser.read" }, reasonSummary: "because" });
+    await people.send(people.agent, { type: "task.submit", taskId: "screen", action: { kind: "desktop.read" }, reasonSummary: "because" });
+    await people.ready("save", { kind: "memory.save", text: "x" });
+    const refusals = async (taskId: string) =>
+      (await world.store.listAudit("s")).filter((r) => r.kind === "command.refused" && r.detail.taskId === taskId).map((r) => r.detail.code);
+
+    let away = true;
+    const candidates = deps.candidates.map((c) => ({
+      ...c,
+      host: {
+        ...c.host,
+        open: (...asked: Parameters<SandboxHost["open"]>) => (away ? Promise.reject(new Error("no worker")) : c.host.open(...asked)),
+      },
+    }));
+    server = await startServer({ ...deps, candidates });
+    for (let sweep = 0; sweep < 3; sweep += 1) {
+      for (const taskId of ["page", "screen", "save"]) {
+        expect(await server.run("s", taskId)).toEqual({ ok: false, code: "sandbox_unavailable" });
+      }
+    }
+    for (const taskId of ["page", "screen", "save"]) expect(await refusals(taskId), taskId).toEqual(["sandbox_unavailable"]);
+
+    away = false;
+    expect((await server.run("s", "save")).ok).toBe(true);
+    expect((await world.task("s", "page"))?.status).toBe("queued");
+    await server.stop();
+    const open = vi.fn(() => Promise.reject(new Error("not yet")));
+    server = await startServer({ ...deps, browsers: { open } });
+    await server.run("s", "page");
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes a refusal down again when its reason is another one", async () => {
+    const { world, deps } = setup();
+    const people = await world.openFor("s");
+    await people.send(people.agent, { type: "task.submit", taskId: "page", action: { kind: "browser.read" }, reasonSummary: "because" });
+    const locks = new SurfaceLocks();
+    server = await startServer({ ...deps, locks });
+    const release = locks.tryHold("s", "browser");
+    await server.run("s", "page");
+    await server.run("s", "page");
+    release?.();
+    await server.run("s", "page");
+    await server.run("s", "page");
+    const codes = (await world.store.listAudit("s")).filter((r) => r.kind === "command.refused").map((r) => r.detail.code);
+    expect(codes).toEqual(["resource_busy", "sandbox_unavailable"]);
   });
 
   it("opens no connector that belongs to another sandbox than the chosen one", async () => {
