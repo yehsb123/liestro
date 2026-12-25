@@ -34,4 +34,5 @@ Please preserve these (see `CLAUDE.md` and `docs/`):
 ## Commit / PR
 
 - Small, logical commits. Describe the "why".
-- CI (`.github/workflows/ci.yml`) runs typecheck, tests (incl. Postgres), web build, and E2E.
+- There is no CI in this repository yet. Before a PR, run `pnpm typecheck`, `pnpm test`,
+  `pnpm --filter @particle/web build` and, for `packages/server-core`, `pnpm test:docker`.

@@ -88,6 +88,6 @@ on the identical UI, which is what makes the runtime deterministic and auditable
 ## No API key needed
 
 No API key is needed for any of the above (deterministic mock brain). For providers, persistence
-and tokens, see [README](README.md).
+and tokens, see [Particle AI in detail](docs/PARTICLE_AI.en.md).
 
-위 전부 API 키 없이 동작합니다. 상세 설정은 [README.ko](README.ko.md) 에 있습니다.
+위 전부 API 키 없이 동작합니다. 상세 설정은 [상세 설명](docs/PARTICLE_AI.md)에 있습니다.

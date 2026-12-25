@@ -1,137 +1,12 @@
-# Liestro (리에스트로)
+# Particle AI 상세 설명
 
-![Liestro 마스코트 둠](docs/assets/liestro-doom.gif)
-
-[![CI](https://github.com/yehsb123/particle-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/yehsb123/particle-AI/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-Liestro는 사용자마다 격리된 개인 가상 서버를 주고, 에이전트가 그 안에서 일하게 하려는 오픈소스 프로젝트입니다. 작업 지시와 위험한 작업의 승인은 폰에서 합니다.
-
-**가상 서버와 폰 화면은 아직 쓸 수 없습니다.** 지금 실행할 수 있는 프로그램은 Liestro의 출발점인 Particle AI입니다. 실험용이며 운영 환경에는 쓰지 않습니다.
-
-[English README](README.md), [퀵스타트 5분 체험](QUICKSTART.md), [설계 문서](docs/DESIGN_V2_VIRTUAL_SERVER.md), [진행 상황](docs/STATUS.md)
-
-## 한 줄로 실행하기
-
-Docker와 Compose v2가 있는 리눅스라면 집에 둔 장비, 사내 서버, 클라우드 어디서나 같은 명령을 씁니다.
-
-```bash
-git clone https://github.com/yehsb123/particle-AI.git && cd particle-AI && docker compose up -d
-```
-
-그다음 http://localhost:3000 을 엽니다. Particle AI와 데이터베이스, 매일 도는 백업이 함께 뜹니다. API 키와 설정은 필요 없습니다. **이미지 빌드와 실행은 아직 시험하지 않았습니다.** 처음 실행할 때 확인할 항목은 [Docker 문서](docs/DOCKER.md)에 있습니다.
-
-온프레미스와 클라우드의 구성은 같고 접속하는 방법만 다릅니다. 모든 포트는 그 장비의 루프백에만 열리므로, 원격 서버라면 먼저 터널을 엽니다.
-
-```bash
-ssh -L 3000:localhost:3000 -L 8787:localhost:8787 <서버>
-```
-
-`docker compose --profile server up -d` 를 쓰면 Liestro 서버도 뜹니다. 키는 처음 시작할 때 자동으로 만듭니다. 작업을 스스로 격리해야 해서 이 컨테이너만 특권으로 돕니다. `tls` 프로파일은 그 앞에 도메인 두 개를 쓰는 Caddy를 둡니다. 규격은 [아래](#서버-규격)에, 백업과 이미지 태그, 레지스트리에 올리는 방법은 Docker 문서에 있습니다.
-
-## 이름의 뜻
-
-Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 개인 서버에 붙인 이름입니다. 지금은 모델 제공자를 바꿔 쓰는 기능까지 있고, 에이전트를 서버에서 관리하는 기능은 만들 예정입니다.
-
-## 지금 되는 기능과 아직 없는 기능
-
-2026년 12월 25일 기준입니다.
-
-| 기능 | 상태 |
-|---|---|
-| 상황에 맞춰 화면 바꾸기, 되돌리기, 결정 기록 | 됩니다 |
-| 브라우저 확장과 데스크톱 에이전트로 작업 상황 읽기 | 됩니다. 데스크톱 에이전트는 직접 켜야 합니다 |
-| 화면 캡처와 모델 읽기 | 됩니다. 둘 다 기본값이 꺼짐입니다 |
-| API 키 없이 실행 | 됩니다. 정해진 답을 내는 모의 제공자를 씁니다 |
-| 서버 작업, 승인, 감사 기록의 규칙 | `packages/server-core` 에 코드가 있습니다. 런타임에는 연결하지 않았습니다 |
-| 자격증명 암호화, 감사 기록 위조 탐지, 격리, 백업과 삭제의 규칙 | 같은 패키지에 코드가 있습니다. 실제 브라우저, 컨테이너, 디스크에는 연결하지 않았습니다 |
-| 개인 가상 서버, 폰에서 지시하고 승인하기 | 코드를 썼지만 아직 실행해 보지 않았습니다 |
-| 서버 브라우저, 가상 데스크톱 | 아직 동작하지 않습니다. 연결할 주변 코드만 있습니다 |
-| 코딩 에이전트, 작은 웹앱(Space) | 문법 검사와 스크립트 없는 페이지까지 코드를 썼지만 아직 실행해 보지 않았습니다. 모델이 쓴 코드는 실행하지 않습니다 |
-| 브라우저나 컴퓨터를 대신 조작하기 | 없습니다 |
-
-## 구조
-
-점선 상자는 아직 없거나, 코드만 쓰고 실행해 보지 않은 부분입니다. 화살표는 완성했을 때의 연결입니다.
-
-```mermaid
-flowchart TD
-  phone["폰: 지시, 진행 확인, 승인"]
-  pc["사용자 컴퓨터: 브라우저 확장, 데스크톱 에이전트"]
-
-  subgraph control["제어 영역"]
-    auth["기기 인증"]
-    runtime["런타임: 관찰, 의도 추론, 결정"]
-    core["server-core: 작업, 승인, 감사 기록"]
-  end
-
-  subgraph work["작업 영역 (사용자마다 하나)"]
-    tools["파일, 메모리, 브라우저, 가상 데스크톱"]
-    coding["코딩 에이전트, Space (따로 격리)"]
-  end
-
-  proxy["출구 프록시"]
-  net["외부 네트워크"]
-
-  phone --> auth
-  pc --> auth
-  auth --> runtime
-  runtime --> core
-  core -->|"시작이 허용된 작업만"| tools
-  core -->|"시작이 허용된 작업만"| coding
-  tools --> proxy
-  proxy --> net
-
-  classDef planned stroke-dasharray: 5 5
-  class phone,auth,tools,coding,proxy planned
-```
-
-파일 삭제나 버튼 누르기처럼 위험한 작업은 사용자가 승인해야 시작하도록 규칙을 짰습니다. 구현 순서와 보안 경계는 [설계 문서](docs/DESIGN_V2_VIRTUAL_SERVER.md)에, 데이터를 보관하고 지우는 방법은 [데이터 보안 설계](docs/DATA_SECURITY_V2.md)에 있습니다.
-
-## 서버 규격
-
-가상 서버를 만들 때 쓸 1인용 계획값입니다. 아직 측정하지 않았으므로 구현한 뒤 실제 사용량에 맞춰 고칩니다.
-
-| 구분 | CPU | 메모리 | 저장 공간 | 예상 용도 |
-|---|---|---|---|---|
-| 최소 | 2 vCPU | 4GB | SSD 40GB | 파일, 메모리, 가벼운 브라우저 작업 |
-| 권장 | 4 vCPU | 8GB | SSD 80GB | 브라우저와 코딩 에이전트를 함께 사용 |
-| 고성능 | 8 vCPU | 16GB | SSD 160GB | 가상 데스크톱과 여러 작업을 함께 사용 |
-
-운영체제는 리눅스를 기준으로 합니다. 모델을 외부 API로 부를 때의 규격이며, 서버에서 모델을 직접 돌리는 데 필요한 GPU와 메모리는 넣지 않았습니다. 온프레미스와 클라우드에 같은 규격을 씁니다. 이미지를 빌드할 때는 실행할 때보다 메모리와 디스크를 더 쓰므로, 작은 장비에서는 레지스트리에서 받아 씁니다.
-
-## 의존성
-
-| 구분 | 항목 |
-|---|---|
-| 지금 실행할 때 필요 | Docker와 Compose v2, 또는 Node.js 20.12 이상과 pnpm 10 |
-| 주요 라이브러리 | TypeScript 5, Next.js 15, React 19, Fastify 5, Zod 3 |
-| 선택 | PostgreSQL 16, Kafka 3.9, 모델 제공자의 API 키 |
-| 가상 서버에 쓸 예정 | Docker Compose, PostgreSQL, Chromium, Playwright, Xvfb, Openbox |
-
-잠긴 버전, 실행 프로파일, SBOM을 만드는 방법은 [의존성 문서](docs/DEPENDENCIES.md)에 있습니다. 실행 방법은 아래 [빠른 시작](#빠른-시작)에 있습니다. 패키지 이름은 아직 `@particle/*` 입니다.
-
-## 작업 하네스
-
-Liestro를 만드는 작업 절차입니다. 제품에 들어가는 기능과는 별개입니다.
-
-| 담당 | 하는 일 |
-|---|---|
-| GPT | 구조를 설계하고 결과를 감독합니다 |
-| Claude | 확정된 설계를 코드와 문서로 구현합니다 |
-| 입빈 | 양쪽의 말을 전달하고 테스트와 변경 내용을 검증합니다 |
-
-설계, 구현, 검증, 검토 순서로 진행하고 수정은 최대 3라운드까지 합니다.
-
-## 출발점인 Particle AI
-
-여기부터는 지금 실행할 수 있는 Particle AI의 설명입니다.
+설치와 첫 실행은 [README](../README.md)에 있습니다.
 
 컴퓨터 위에 씌우는 **AI 레이어**입니다. 어떻게 일하는지를 관찰해 지금 무엇을 하려는지 항상 추론하고, 무언가 깨지기 전에, 깨지지 않아도 자기 인터페이스를 사용자에게 맞춰 재구성합니다.
 
 AI에게 소프트웨어를 *사용하게* 하는 대신, AI가 소프트웨어 자체가 됩니다.
 
-모든 앱을 읽고 대신 조작한다는 [기존 계획](docs/DESIGN_V2.md)은 Liestro의 설계에 넣었습니다. 그 가운데 창 제목 읽기와 화면 캡처까지 구현했습니다.
+모든 앱을 읽고 대신 조작한다는 [기존 계획](DESIGN_V2.md)은 Liestro의 설계에 넣었습니다. 그 가운데 창 제목 읽기와 화면 캡처까지 구현했습니다.
 
 ## 핵심 아이디어
 
@@ -192,7 +67,7 @@ AI에게 소프트웨어를 *사용하게* 하는 대신, AI가 소프트웨어 
 - 프로바이더는 추상화되어 있어 Anthropic, OpenAI, 로컬 모델을 코어 수정 없이 교체할 수 있습니다.
 - 반복되는 상황은 **패턴으로 감지**되어 재사용 템플릿 후보로 제안됩니다(자동 변형은 하지 않음).
 
-![확장 사이드패널에 뜬 바디 화면 (다크)](docs/store/sidepanel-dark.png)
+![확장 사이드패널에 뜬 바디 화면 (다크)](store/sidepanel-dark.png)
 
 ## 빠른 시작
 
@@ -236,7 +111,7 @@ pnpm dev                                  # 런타임 :8787 + 바디 :3000 (또�
 2. 확장 아이콘을 누르면 사이드 패널이 `http://localhost:3000/?connect=1&session=ext` 로 열리고 런타임에 자동으로 연결됩니다.
 3. 아이콘을 우클릭해 옵션을 열면 감지 레이어마다 동의를 켜고 끕니다.
 
-자세한 내용: [`apps/extension/README.md`](apps/extension/README.md), [`docs/CONCEPT_V2.md`](docs/CONCEPT_V2.md)
+자세한 내용: [`apps/extension/README.md`](../apps/extension/README.md), [`docs/CONCEPT_V2.md`](CONCEPT_V2.md)
 
 ## 데스크톱 에이전트 (옵트인)
 
@@ -249,7 +124,7 @@ DM_WATCH_PATHS=. pnpm agent      # 파일 저장 감지
 pnpm test 2>&1 | pnpm agent      # 실행 결과 전이 감지 (출력은 그대로 터미널에 표시)
 ```
 
-바디: `http://localhost:3000/?connect=1&session=desktop`. 자세한 내용: [`apps/agent/README.md`](apps/agent/README.md)
+바디: `http://localhost:3000/?connect=1&session=desktop`. 자세한 내용: [`apps/agent/README.md`](../apps/agent/README.md)
 
 ## 화면 캡처 (기본 꺼짐)
 
@@ -273,7 +148,7 @@ DM_WATCH_WINDOWS=1 DM_CAPTURE=1 DM_CAPTURE_APPS=KakaoTalk pnpm agent
 
 찍은 그림은 파일 이름으로만 돌아다닙니다. 픽셀은 찍은 컴퓨터의 `DM_CAPTURE_DIR`(비어 있으면 임시 폴더)에 직접 지울 때까지 남습니다. 런타임에는 사진을 찍었다는 사실과 어느 앱인지, 파일 위치가 갑니다(`sensor.captured_window`).
 
-계층이 도는 동안 바디는 `screen: KakaoTalk` 처럼 어느 앱을 찍는지까지 표시하고, 이 계층의 동의 문구를 함께 보여줍니다. 결정 근거는 [`docs/CONSENT_V2.md`](docs/CONSENT_V2.md), 자세한 내용은 [`apps/agent/README.md`](apps/agent/README.md) 입니다.
+계층이 도는 동안 바디는 `screen: KakaoTalk` 처럼 어느 앱을 찍는지까지 표시하고, 이 계층의 동의 문구를 함께 보여줍니다. 결정 근거는 [`docs/CONSENT_V2.md`](CONSENT_V2.md), 자세한 내용은 [`apps/agent/README.md`](../apps/agent/README.md) 입니다.
 
 ## 찍은 그림을 모델이 읽기 (스위치 하나 더, 역시 기본 꺼짐)
 
@@ -327,7 +202,7 @@ API 키가 없으면 결정론적 모의 제공자가 읽고, 그 제공자는 �
 
 가장 최근에 무언가를 잃은 세션 1,000개까지 기억합니다. 세션 이름은 바깥에서 오는 값이라 이름마다 두는 숫자에도 상한이 필요합니다.
 
-## 이벤트가 지나가는 통로 (카프카, 선택)
+## 이벤트 전달 방식 (Kafka, 선택)
 
 무언가를 관찰한 센서와 그것을 믿음으로 접어 넣는 루프 사이에 부품이 하나 있습니다. `packages/event-bus` 입니다.
 
@@ -479,7 +354,7 @@ DM_KAFKA_GROUP_ID.
 
 `DATABASE_URL`이 설정되면 이벤트와 스냅샷이 Postgres(Drizzle + postgres-js)에 저장됩니다. 비어 있으면 인메모리 저장소와 결정론적 리플레이로 동작합니다.
 
-코드를 고칠 때는 서비스 이름을 적어 Postgres만 띄우고, 런타임과 웹은 터미널에서 실행합니다. 이름 없이 `docker compose up -d` 를 쓰면 [전체](#한-줄로-실행하기)가 뜨고 3000번과 8787번 포트도 씁니다.
+코드를 고칠 때는 서비스 이름을 적어 Postgres만 띄우고, 런타임과 웹은 터미널에서 실행합니다. 이름 없이 `docker compose up -d` 를 쓰면 [전체](../README.md#docker)가 뜨고 3000번과 8787번 포트도 씁니다.
 
 ```bash
 docker compose up -d postgres    # 시작 (postgres:16-alpine, CI와 같은 이미지와 설정입니다)
@@ -504,23 +379,3 @@ DATABASE_URL=postgres://dm:dm@127.0.0.1:5432/digital_matter pnpm runtime
 비밀번호는 `DM_PG_PASSWORD` 로 바꿉니다. 기본값은 `dm` 이라서 위의 `DATABASE_URL` 은 그대로 동작합니다.
 
 Postgres 는 볼륨을 처음 만들 때만 이 값을 읽습니다. 이미 만들어진 데이터베이스의 비밀번호를 바꾸려면 `docker compose down -v`(데이터, 백업, Liestro 서버의 키를 지웁니다)나 `ALTER ROLE` 이 필요합니다. 그렇지 않으면 데이터베이스는 예전 비밀번호를 계속 요구하고, 런타임 접속은 이유가 보이지 않는 채로 거절됩니다.
-
-## 라이선스
-
-[MIT](LICENSE) 입니다. 캡처 기반 두 가지는 라이선스가 갈리도록 일부러 패키지를 나눴습니다.
-
-`packages/screen-capture` 가 기본 경로이고 MIT 이며 윈도우 그리기 API 를 씁니다. `packages/screen-capture-obs` 는 OBS Studio 를 쓰는데 OBS 는 GPL v2 이상이라, 그 패키지가 자기 GPL 라이선스를 따로 들고 있고 기본 빌드는 그 패키지를 import 하지 않습니다. 쓰기로 정하면 GPL 이 함께 따라옵니다.
-
-## 아키텍처
-
-전체 구조는 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), 런타임 루프는 [`docs/RUNTIME_LOOP.md`](docs/RUNTIME_LOOP.md), 설계 결정은 [`docs/adr/`](docs/adr/), 진행 상황은 [`docs/STATUS.md`](docs/STATUS.md)를 보세요.
-
-내부 패키지는 `@particle/*` 네임스페이스이며, pnpm + Turborepo 모노레포로 구성됩니다.
-
-## 상태
-
-Phase 0–8(런타임, UI 매터, 능력, 메모리, 영속화, 신뢰성) 완료에 더해 **Concept v2(행동 레이어)** 를 엔드투엔드로 구현했습니다. 의도 엔진(P1), 브라우저 확장과 통신 형태 인시던트(P2), 데스크톱 에이전트(P3), 되돌리기 학습(P4), 정직한 감지 표시입니다.
-
-그 위에 내용을 읽는 두 계층이 올라갔습니다. 확장은 보고 있는 페이지의 이름들을 읽고, 모델은 찍은 창을 읽습니다.
-
-유닛과 통합 테스트, Playwright E2E(실제 확장 프로그램을 라이브 런타임에 붙이는 테스트, 한국어 옵션 페이지 포함), CI 모두 그린입니다. 테스트 개수와 진행 상황은 [`docs/STATUS.md`](docs/STATUS.md), 행동 레이어 설명은 [`docs/CONCEPT_V2.md`](docs/CONCEPT_V2.md) 에 있습니다.

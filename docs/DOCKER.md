@@ -1,14 +1,14 @@
 # Docker로 설치하고 배포하기
 
-집에 둔 장비, 사내 서버, 클라우드 VM에서 같은 `docker-compose.yml` 을 씁니다. 2026년 12월 25일에 썼고, 이미지
-빌드와 실행은 아직 시험하지 않았습니다. 처음 실행할 때 확인할 항목은 [맨 아래](#처음-실행할-때-확인)에 있습니다.
+집에 둔 장비, 사내 서버, 클라우드 VM에서 같은 `docker-compose.yml` 을 씁니다. 확인한 환경과 아직 확인하지 않은
+항목은 [설치 확인](#설치-확인)에 있습니다.
 
 ## 실행
 
 리눅스에 Docker Engine과 Compose v2가 있으면 됩니다. Node.js와 pnpm은 필요 없습니다.
 
 ```bash
-git clone https://github.com/yehsb123/particle-AI.git && cd particle-AI && docker compose up -d
+git clone https://github.com/yehsb123/liestro.git && cd liestro && docker compose up -d
 ```
 
 `.env` 와 API 키가 없어도 모의 제공자로 뜹니다. 처음에는 이미지를 빌드합니다. 화면은 http://localhost:3000 입니다.
@@ -49,7 +49,7 @@ Particle AI의 웹과 런타임에는 로그인이 없으므로 인터넷에 직
 장비에서 돌리는 모델(Ollama 등)을 쓰려면 `DM_LOCAL_MODEL_BASE_URL=http://host.docker.internal:11434/v1` 처럼
 적습니다. 이때 모델 서버가 루프백이 아니라 Docker 쪽 주소에서도 요청을 받아야 합니다.
 
-서버 규격은 [README](../README.ko.md#서버-규격)에 있습니다. 이미지를 직접 빌드하면 실행할 때보다 메모리와 디스크를 더
+서버 규격은 [README](../README.md#서버-규격)에 있습니다. 이미지를 직접 빌드하면 실행할 때보다 메모리와 디스크를 더
 쓰므로, 작은 장비에서는 레지스트리에 올린 이미지를 받아 쓰는 편이 낫습니다.
 
 ## Liestro 서버
@@ -204,9 +204,13 @@ docker compose pull && docker compose up -d --no-build
 새 버전으로 바꿀 때는 `LIESTRO_VERSION` 만 고치고 같은 명령을 실행합니다. 되돌릴 때는 이전 버전을 적습니다. 데이터
 형식이 바뀐 버전은 그대로 되돌릴 수 없을 수 있으니 바꾸기 전에 백업합니다.
 
-## 처음 실행할 때 확인
+## 설치 확인
 
-이 구성은 Docker가 없는 환경에서 썼습니다. 아래가 통과하기 전에는 동작한다고 보지 않습니다.
+2026년 12월 25일 윈도우 11의 Docker Desktop(WSL2)에서 아래 명령을 실행해 모두 통과했습니다. 이벤트를 넣은 뒤
+런타임과 서버를 다시 시작하는 시험도 했고, 두 서비스 모두 14초 안에 `healthy` 가 됐습니다.
+
+우분투 서버, ARM 장비, `tls` 프로파일의 인증서 발급, 백업 복원은 아직 확인하지 않았습니다. 새 장비에 설치하면 아래
+순서로 확인합니다.
 
 ```bash
 docker compose config -q

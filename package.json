@@ -14,6 +14,7 @@
     "test": "turbo run test",
     "test:integration": "pnpm --filter @particle/persistence test:integration",
     "test:integration:bwrap": "pnpm --filter @particle/server-core test:integration",
+    "test:docker": "node scripts/test-docker.mjs",
     "test:e2e": "turbo run test:e2e",
     "lint": "turbo run lint",
     "web": "pnpm --filter @particle/web dev",
