@@ -78,9 +78,10 @@ sudo journalctl -u liestro -n 20
 ```bash
 sudo apt-get install chromium   # 데비안
 # server.env
-LIESTRO_CHROMIUM=/usr/bin/chromium
+LIESTRO_CHROMIUM=/usr/lib/chromium/chromium
 ```
 
+- 데비안의 `/usr/bin/chromium` 은 실행 스크립트라 Worker 안에서 시작하지 못합니다. 위처럼 프로그램의 위치를 적습니다.
 - Chromium은 `/usr` 아래에 있어야 합니다. 우분투의 `chromium` 은 snap이고 Google Chrome은 `/opt` 에 설치되므로
   그대로는 쓸 수 없습니다.
 - 서버는 시작할 때 Worker 안에서 Chromium을 한 번 띄워 봅니다. 실패하면 로그에 `browser tasks are refused` 와

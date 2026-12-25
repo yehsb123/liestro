@@ -48,6 +48,22 @@ describe("the settings of a container", () => {
     ensurePushKey(env, file);
     expect(readFileSync(file, "utf8")).toBe(written);
   });
+
+  it("starts without push when the contact was taken out again, and uses the old key once it is back", () => {
+    const file = join(dir, "server.env");
+    const key = "a".repeat(64);
+    writeFileSync(file, `LIESTRO_KEY_PUSH=${key}\n`);
+    // what the file put into the environment; the server does not start on a key without a contact
+    const env: Record<string, string | undefined> = { LIESTRO_KEY_PUSH: key };
+    ensurePushKey(env, file);
+    expect(env).toEqual({});
+    expect(readFileSync(file, "utf8")).toBe(`LIESTRO_KEY_PUSH=${key}\n`);
+
+    const again: Record<string, string | undefined> = { LIESTRO_KEY_PUSH: key, LIESTRO_PUSH_CONTACT: "mailto:me@example.com" };
+    ensurePushKey(again, file);
+    expect(again.LIESTRO_KEY_PUSH).toBe(key);
+    expect(readFileSync(file, "utf8")).toBe(`LIESTRO_KEY_PUSH=${key}\n`);
+  });
 });
 
 describe("the state of a container", () => {

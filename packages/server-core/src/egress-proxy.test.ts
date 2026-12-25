@@ -17,6 +17,7 @@ import {
   type EgressAttempt,
   type SessionEgress,
 } from "./index";
+import { until } from "./integration/world";
 
 const endings: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -84,6 +85,83 @@ describe("the egress proxy", () => {
     expect(await answer).toBe("hello");
     expect(dialled).toEqual(["93.184.216.34"]);
     socket.destroy();
+  });
+
+  /** A host that says all of this to whoever connects and then hangs up. */
+  async function says(answer: Buffer): Promise<number> {
+    const server = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.end(answer);
+    });
+    endings.push(() => new Promise((done) => server.close(done)));
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    return (server.address() as AddressInfo).port;
+  }
+
+  /** A tunnel through a proxy of its own, from the first byte of the proxy's answer on. */
+  async function tunnel(port: number, client: { allowHalfOpen?: boolean } = {}, more: Partial<SessionEgress> = {}) {
+    const proxy = createEgressProxy({
+      allows: async () => true,
+      record: async () => undefined,
+      resolve: async () => ["93.184.216.34"],
+      dial: () => connect({ host: "127.0.0.1", port }),
+      ...more,
+    });
+    endings.push(() => proxy.close());
+    await new Promise<void>((done) => proxy.server.listen(0, "127.0.0.1", done));
+    const socket = connect({ host: "127.0.0.1", port: (proxy.server.address() as AddressInfo).port, ...client });
+    endings.push(async () => socket.destroy());
+    socket.on("error", () => undefined);
+    socket.write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    return { proxy, socket };
+  }
+  const ESTABLISHED = "HTTP/1.1 200 Connection Established\r\n\r\n";
+
+  it("passes on the end of an answer that its reader had no room for yet", async () => {
+    let host: Socket | undefined;
+    const server = createServer((socket) => void (host = socket.on("error", () => undefined)));
+    endings.push(() => new Promise((done) => server.close(done)));
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { proxy, socket } = await tunnel((server.address() as AddressInfo).port);
+    let inProxy: Socket | undefined;
+    proxy.server.on("connect", (_request, client) => void (inProxy = client as Socket));
+    await until("the tunnel is open", async () => host !== undefined && (inProxy?.bytesWritten ?? 0) > 0);
+
+    // small pieces, one by one, until one has to wait in the proxy because nobody reads
+    const piece = Buffer.alloc(4_096, "x");
+    let sent = ESTABLISHED.length;
+    while (inProxy?.writableLength === 0) {
+      host?.write(piece);
+      sent += piece.length;
+      while (inProxy.bytesWritten < sent) await new Promise((done) => setImmediate(done));
+    }
+    const hungUp = new Promise<void>((done) => host?.once("close", () => done()));
+    host?.end();
+    await hungUp;
+    await new Promise((done) => setTimeout(done, 50));
+
+    let got = 0;
+    socket.on("data", (chunk: Buffer) => void (got += chunk.length));
+    await new Promise<void>((done) => socket.once("close", () => done()));
+    expect(got).toBe(sent);
+  });
+
+  it("does not keep a connection whose other end never hangs up", async () => {
+    const { proxy, socket } = await tunnel(await says(Buffer.from("bye")), { allowHalfOpen: true }, { lingerMs: 50 });
+    let text = "";
+    socket.on("data", (chunk: Buffer) => void (text += chunk.toString()));
+    await new Promise<void>((done) => socket.once("end", done));
+    expect(text).toBe(`${ESTABLISHED}bye`);
+    const connections = () => new Promise<number>((done) => proxy.server.getConnections((_error, count) => done(count)));
+    await until("the proxy has let go", async () => (await connections()) === 0, 3_000);
+  });
+
+  it("does not keep one it refused either", async () => {
+    const { proxy, socket } = await tunnel(1, { allowHalfOpen: true }, { allows: async () => false, lingerMs: 50 });
+    socket.resume();
+    await new Promise<void>((done) => socket.once("end", done));
+    const connections = () => new Promise<number>((done) => proxy.server.getConnections((_error, count) => done(count)));
+    await until("the proxy has let go", async () => (await connections()) === 0, 3_000);
   });
 
   it("dials nobody for a private address", async () => {

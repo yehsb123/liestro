@@ -5,9 +5,9 @@ import type { Actor } from "./state";
 export const PRESENCE_TTL_MS = 2 * 60 * 1_000;
 
 /**
- * Whether this person has just unlocked this device for exactly `challenge`. A WebAuthn assertion is
- * what `assertion` is meant to be, and `challenge` is what it has to be signed over: the digest of the
- * approval, or a value from `createPresenceChallenges`. An assertion over anything else is a no.
+ * Whether this person has just unlocked this device for exactly `challenge`. `assertion` is a WebAuthn
+ * assertion, and `challenge` is what it has to be signed over: the digest of the approval, or a value
+ * from `createPresenceChallenges`. An assertion over anything else is a no.
  *
  * `DeviceKeys.confirm` is one. Where there is none the answer is no, never yes.
  */

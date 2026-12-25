@@ -54,6 +54,11 @@ class TimeoutError extends Error {
   override readonly name = "TimeoutError";
 }
 
+/** The proxy had no way there: the host is not on the session's list, or it does not answer. */
+class UnreachableError extends Error {
+  override readonly name = "UnreachableError";
+}
+
 type Waiting = { resolve: (result: unknown) => void; reject: (error: Error) => void; sessionId?: string };
 
 /**
@@ -245,6 +250,7 @@ class CdpPage implements DriverTab {
     const deadline = Date.now() + timeout;
     // what Chromium says went wrong may quote the address, which may hold something private
     const { loaderId, errorText } = Navigated.parse(await this.send("Page.navigate", { url }, timeout));
+    if (errorText === "net::ERR_TUNNEL_CONNECTION_FAILED") throw new UnreachableError("the page could not be reached");
     if (errorText) throw new Error("the page could not be opened");
     if (loaderId === undefined) return; // only the part after the # is another
     // a page may lead on to the next one before it is there itself

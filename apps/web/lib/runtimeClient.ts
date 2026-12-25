@@ -125,8 +125,10 @@ export function parseServerMessage(data: unknown, sessionId: string): ServerMess
         data.suggestions.every((s) => isRecord(s) && typeof s.key === "string" && typeof s.count === "number")
         ? (data as unknown as ServerMessage)
         : null;
-    case "approval_asked":
-      return parseApprovals(data.approvals).length > 0 ? (data as unknown as ServerMessage) : null;
+    case "approval_asked": {
+      const approvals = parseApprovals(data.approvals);
+      return approvals.length > 0 ? ({ ...data, approvals } as unknown as ServerMessage) : null;
+    }
     case "approval_decided":
       return typeof data.approvalId === "string" && data.approvalId.length > 0 && ApprovalDecisionSchema.safeParse(data.decision).success
         ? (data as unknown as ServerMessage)
@@ -280,6 +282,9 @@ export function parseSimResponse(data: unknown): SimResponse | null {
   return out;
 }
 
+const QUICK_TRIES = 5;
+const SLOW_RETRY_MS = 65_000;
+
 export class RuntimeClient {
   private ws?: WebSocket;
   private manualClose = false;
@@ -307,16 +312,24 @@ export class RuntimeClient {
   private open(): void {
     const ws = new WebSocket(this.wsUrl);
     this.ws = ws;
+    // A socket reports its own close a moment after it is let go of. By then the body may be on
+    // another client, and a late "closed" would mark that one down.
+    const current = () => this.ws === ws;
     ws.onopen = () => {
+      if (!current()) return;
       this.attempts = 0;
       this.onStatusCb?.(true);
     };
     ws.onclose = () => {
+      if (!current()) return;
       this.onStatusCb?.(false);
       this.scheduleReconnect();
     };
-    ws.onerror = () => this.onStatusCb?.(false);
+    ws.onerror = () => {
+      if (current()) this.onStatusCb?.(false);
+    };
     ws.onmessage = (ev) => {
+      if (!current()) return;
       try {
         const message = parseServerMessage(JSON.parse(ev.data as string), this.sessionId);
         if (message) this.onMessageCb?.(message);
@@ -327,8 +340,10 @@ export class RuntimeClient {
   }
 
   private scheduleReconnect(): void {
-    if (this.manualClose || this.attempts >= 5) return;
-    const delay = Math.min(1000 * 2 ** this.attempts, 10_000); // 1s,2s,4s,8s,10s
+    if (this.manualClose) return;
+    // 1s,2s,4s,8s,10s for a blip, then about once a minute for as long as the page is open: a
+    // runtime being rebuilt or a laptop asleep is away for longer than the quick tries last.
+    const delay = this.attempts < QUICK_TRIES ? Math.min(1000 * 2 ** this.attempts, 10_000) : SLOW_RETRY_MS;
     this.attempts++;
     setTimeout(() => {
       if (!this.manualClose) this.open();
@@ -400,6 +415,17 @@ export class RuntimeClient {
     const path = "/api/sessions";
     const res = await answered(await fetch(`${this.httpBase}${path}`, { headers: auth() }), path);
     return parseSessions(await res.json().catch(() => null));
+  }
+
+  /** The questions still waiting for an answer in this session. */
+  async approvals(): Promise<ApprovalRequest[]> {
+    const path = `/api/sessions/${segment(this.sessionId)}/approvals`;
+    const res = await answered(await fetch(`${this.httpBase}${path}`, { headers: auth() }), path);
+    const body: unknown = await res.json().catch(() => null);
+    if (!isRecord(body) || !Array.isArray(body.approvals)) return [];
+    // The runtime keeps the decided ones in the same list, oldest first. They are left out before
+    // the cap is applied, or a long session's settled questions would push out the one still open.
+    return parseApprovals(body.approvals.filter((a) => isRecord(a) && a.status === "pending"));
   }
 
   async getUI(): Promise<UIBlueprint | null> {

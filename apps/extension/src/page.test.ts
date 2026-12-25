@@ -44,6 +44,27 @@ describe("a box this sensor refuses to describe", () => {
     }
   });
 
+  it("leaves them out however the words are spaced or joined", () => {
+    for (const field of [
+      { type: "text", label: "비밀 번호" },
+      { type: "text", label: "카드 번호" },
+      { type: "text", label: "유효 기간" },
+      { type: "text", label: "보안 코드" },
+      { type: "text", name: "cardNo" },
+      { type: "text", name: "card_no" },
+      { type: "text", id: "card-no" },
+      { type: "text", name: "creditCardNo1" },
+      { type: "text", name: "card_num" },
+      { type: "text", name: "card_cvc" },
+      { type: "text", name: "cardCvv2" },
+    ]) {
+      expect(isSecretField(field), JSON.stringify(field)).toBe(true);
+    }
+    for (const field of [{ label: "번호" }, { label: "주문 번호" }, { label: "Discard now" }, { name: "discard_note" }, { label: "Postcard" }]) {
+      expect(isSecretField(field), JSON.stringify(field)).toBe(false);
+    }
+  });
+
   it("still describes the ordinary boxes a page is made of", () => {
     for (const field of [
       { type: "text", label: "Search" },

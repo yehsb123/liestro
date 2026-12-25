@@ -46,6 +46,7 @@ export * from "./schedules";
 export * from "./notifications";
 export * from "./pairing";
 export * from "./presence";
+export * from "./webauthn";
 export * from "./devices";
 export * from "./webauthn";
 export * from "./google-sign-in";

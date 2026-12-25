@@ -1,7 +1,7 @@
 import type { AuditRecord, MatterEvent, UIBlueprint, WorldState } from "@particle/contracts";
 import { MatterEvent as MatterEventSchema } from "@particle/contracts";
 import { EventStore } from "@particle/event-core";
-import { AuditLog } from "@particle/permission-engine";
+import { AuditLog, canReshape } from "@particle/permission-engine";
 import { createLogger, TraceStore, type LogLevel } from "@particle/observability";
 import { createRuntimeCoreFromEnv, type IngestResult, type RuntimeCore } from "@particle/runtime-core";
 import type { EventLogStore, SnapshotStore } from "@particle/persistence";
@@ -77,7 +77,13 @@ export class SessionRuntime {
   }
 
   setAutonomy(level: 0 | 1 | 2 | 3 | 4): void {
+    const caughtUp = canReshape(this.core.getAutonomyLevel()) || !canReshape(level);
     this.core.setAutonomyLevel(level);
+    for (const { sessionId } of this.core.listSessions()) {
+      this.emit({ kind: "world_state_changed", sessionId, worldState: this.core.peekWorld(sessionId) });
+      // what was held while the body might not be reshaped has no event of its own to bring it back
+      if (!caughtUp) this.scheduleReconcile(sessionId, 400);
+    }
   }
   getAutonomy(): number {
     return this.core.getAutonomyLevel();
@@ -216,6 +222,9 @@ export class SessionRuntime {
     // cancel only once the body actually caught up; re-arm when a new hold reports a time.
     if (result.morph.applied) this.cancelReconcile(event.sessionId);
     else if (result.retryAfterMs !== undefined) this.scheduleReconcile(event.sessionId, result.retryAfterMs);
+    // A hold for somebody's typing has no time to wait for. It ends when they leave the box.
+    if (result.morph.guardReasonCodes.includes("protects_focus")) this.heldForFocus.add(event.sessionId);
+    if (!result.worldState.attention.typing && this.heldForFocus.delete(event.sessionId)) this.scheduleReconcile(event.sessionId, 400);
     if (result.learned) this.emit({ kind: "learned", sessionId: event.sessionId, learned: result.learned });
     // suggestions must reach a WS-attached body too — otherwise a headless emitter's threshold
     // crossing marks them `suggested` (offered once, ever) without any human having seen them
@@ -358,6 +367,7 @@ export class SessionRuntime {
    * One pending tick per session; it is an ordinary event, so the log and replay see it too.
    */
   private reconcileTimers = new Map<string, NodeJS.Timeout>();
+  private heldForFocus = new Set<string>();
   private cancelReconcile(sessionId: string): void {
     const prev = this.reconcileTimers.get(sessionId);
     if (prev) clearTimeout(prev);

@@ -132,7 +132,7 @@ const SCRIPT = `
 "use strict";
 const $ = (id) => document.getElementById(id);
 const KEY = "liestro.credential", DEVICE = "liestro.device";
-let current = "", talk = [], reading, pushKey, lock = null, desk = null;
+let current = "", reading, pushKey, lock = null, desk = null;
 const say = (text) => { $("message").textContent = text; };
 const RISK = { read: "읽기", safe_write: "저장", external_effect: "외부에 영향", destructive: "되돌릴 수 없음" };
 const STATE = { awaiting_approval: "승인 대기", queued: "대기 중", running: "실행 중", succeeded: "완료", failed: "실패", cancelled: "취소함",
@@ -165,12 +165,20 @@ async function run(action) {
   try { await action(); } catch (error) { say(error.message); }
 }
 async function request(method, path, body, signal) {
-  const headers = { authorization: "Bearer " + (localStorage.getItem(KEY) || "") };
+  const credential = localStorage.getItem(KEY);
+  const headers = { authorization: "Bearer " + (credential || "") };
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
   if (res.ok) return res;
+  // unless this browser was paired again while the answer was on its way
+  if (res.status === 401 && credential === localStorage.getItem(KEY)) askToJoin();
   const { code } = await res.json().catch(() => ({ code: "" }));
   throw new Error(WHY[code] || "요청을 처리하지 못했습니다. (" + (code || res.status) + ")");
+}
+/** Without a good credential nothing else on the page works, and a new code is the only way back in. */
+function askToJoin() {
+  $("join").hidden = false;
+  $("app").hidden = $("enrol").hidden = true;
 }
 const api = async (method, path, body) => (await request(method, path, body)).json();
 const here = (rest) => "/v1/sessions/" + encodeURIComponent(current) + (rest || "");
@@ -254,9 +262,21 @@ function draw(view) {
   if (!view.tasks.length) $("tasks").textContent = "아직 작업이 없습니다.";
 }
 
+/** For each session what was said, which is all its model is ever sent, and the lines that show it. */
+const talks = new Map();
+function talkOf(id) {
+  if (!talks.has(id)) talks.set(id, { said: [], lines: [] });
+  return talks.get(id);
+}
+function enter(id) {
+  current = id;
+  $("chat").replaceChildren(...talkOf(id).lines);
+  $("records").replaceChildren();
+}
+
 async function refresh() {
   const sessions = await api("GET", "/v1/sessions");
-  if (!sessions.some((s) => s.id === current)) current = (sessions.find((s) => s.status !== "stopped") || sessions[0] || { id: "" }).id;
+  if (!sessions.some((s) => s.id === current)) enter((sessions.find((s) => s.status !== "stopped") || sessions[0] || { id: "" }).id);
   $("sessions").replaceChildren(...sessions.map((s) =>
     new Option(s.id.slice(0, 8) + " · " + STATE[s.status] + (s.waiting ? " · 승인 " + s.waiting : ""), s.id, false, s.id === current)));
   $("app").hidden = !current;
@@ -290,19 +310,26 @@ async function refresh() {
 }
 
 async function chat(text) {
-  talk.push({ role: "user", text });
+  // held on to, because another session may be on the screen when the answer comes
+  const { said, lines } = talkOf(current);
+  said.push({ role: "user", text });
   const reply = el("p", {});
-  $("chat").append(el("p", { className: "mine", textContent: text }), reply);
+  lines.push(el("p", { className: "mine", textContent: text }), reply);
+  $("chat").replaceChildren(...lines);
   let failed = "대답이 중간에 끊겼습니다.";
-  await listen(await request("POST", here("/chat"), { messages: talk.slice(-50) }), (type, event) => {
-    if (type === "token") reply.textContent += event.text;
-    if (type === "done") failed = "";
-    if (type === "refused") failed = WHY[event.code] || "지금은 대화할 수 없습니다.";
-    if (type === "failed") failed = "모델이 대답하지 못했습니다. (" + event.reason + ")";
-  });
-  if (!failed) return void talk.push({ role: "assistant", text: reply.textContent.slice(0, 20000) });
-  talk.pop();
-  throw new Error(failed);
+  try {
+    await listen(await request("POST", here("/chat"), { messages: said.slice(-50) }), (type, event) => {
+      if (type === "token") reply.textContent += event.text;
+      if (type === "done") failed = "";
+      if (type === "refused") failed = WHY[event.code] || "지금은 대화할 수 없습니다.";
+      if (type === "failed") failed = "모델이 대답하지 못했습니다. (" + event.reason + ")";
+    });
+    if (failed) throw new Error(failed);
+  } catch (error) {
+    said.pop(); // unanswered, so the next question goes without it
+    throw error;
+  }
+  said.push({ role: "assistant", text: reply.textContent.slice(0, 20000) });
 }
 
 $("ask").onsubmit = (event) => {
@@ -329,7 +356,7 @@ $("direct").onsubmit = (event) => {
     try { data = JSON.parse(action); } catch { throw new Error("작업 데이터가 올바른 JSON이 아닙니다."); }
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (time) await api("POST", here("/schedules"), { when: { type: "daily", time, timeZone }, action: data, reasonSummary: "매일 " + time + " 예약" });
-    else await api("POST", here("/tasks"), { action: data });
+    else await api("POST", here("/tasks"), { action: data, reasonSummary: "직접 넣은 작업" });
     await refresh();
   });
 };
@@ -348,7 +375,8 @@ $("hosts").onsubmit = (event) => {
   const hosts = event.target.hosts.value.split("\\n").map((line) => line.trim()).filter(Boolean);
   run(async () => { draw(await api("POST", here("/egress"), { hosts })); say("접속 허용 목록을 저장했습니다."); });
 };
-$("sessions").onchange = (event) => { current = event.target.value; talk = []; $("chat").replaceChildren(); $("records").replaceChildren(); run(refresh); };
+$("sessions").onchange = (event) => { enter(event.target.value); run(refresh); };
+$("new").onclick = () => run(async () => { enter((await api("POST", "/v1/sessions", {})).session.id); await refresh(); });
 $("signin").onclick = () => run(async () => { location.href = (await api("POST", "/v1/connections/gmail", {})).url; });
 
 /** The picture comes straight from the desktop, and input goes back on a channel of the same connection. */
@@ -518,7 +546,6 @@ $("erase").onclick = () => {
     location.reload();
   });
 };
-$("new").onclick = () => run(async () => { current = (await api("POST", "/v1/sessions", {})).session.id; await refresh(); });
 for (const what of ["pause", "resume", "stop"]) {
   $(what).onclick = () => {
     if (what === "stop" && !confirm("세션을 종료하면 다시 시작할 수 없습니다. 종료할까요?")) return;
@@ -572,12 +599,13 @@ $("quiet").onclick = () => run(async () => {
 $("join").onsubmit = (event) => {
   event.preventDefault();
   const code = event.target.code.value.split("#pair=").pop().trim();
-  run(async () => { await pair(code); location.reload(); });
+  run(async () => { await pair(code); $("join").hidden = true; await start(); });
 };
 /** The name is only there for its owner to tell their devices apart. */
 async function pair(code) {
   const kind = /iPhone|iPad|Android|Windows|Macintosh|Linux/.exec(navigator.userAgent);
-  keep(await api("POST", "/v1/pair", { code, name: kind ? kind[0] : "Browser" }));
+  const paired = await api("POST", "/v1/pair", { code, name: kind ? kind[0] : "Browser" });
+  keep(paired);
 }
 
 function keep({ credential, deviceId }) { localStorage.setItem(KEY, credential); localStorage.setItem(DEVICE, deviceId); }
@@ -606,23 +634,27 @@ run(async () => {
   if (code) await pair(code[1]);
   if (!localStorage.getItem(KEY)) {
     // an app on the home screen has a storage of its own and is not opened by an address
-    $("join").hidden = false;
+    askToJoin();
     return say("등록된 기기가 아닙니다. 서버나 다른 기기에서 만든 등록 주소를 넣으세요.");
   }
-  await renew();
-  setInterval(() => run(renew), 6 * 60 * 60 * 1000);
-  await prepareLock();
-  let signedIn = "";
-  if (back.get("state")) {
-    signedIn = WHY.sign_in_refused;
-    if (back.get("code")) {
-      signedIn = await api("POST", "/v1/connections/gmail/finish", { state: back.get("state"), code: back.get("code") })
-        .then(() => "Gmail을 연결했습니다.", (error) => error.message);
-    }
+  await start();
+  if (!back.get("state")) return;
+  let signedIn = WHY.sign_in_refused;
+  if (back.get("code")) {
+    signedIn = await api("POST", "/v1/connections/gmail/finish", { state: back.get("state"), code: back.get("code") })
+      .then(() => "Gmail을 연결했습니다.", (error) => error.message);
   }
   await refresh();
-  follow();
-  await preparePush();
-  if (signedIn) say(signedIn);
+  say(signedIn);
 });
+
+/** Also run when a page that was open is paired again, and then these two are still going. */
+let renewing, following;
+async function start() {
+  await renew();
+  renewing ??= setInterval(() => run(renew), 6 * 60 * 60 * 1000);
+  await Promise.all([prepareLock(), refresh()]);
+  following ??= follow();
+  await preparePush();
+}
 `;

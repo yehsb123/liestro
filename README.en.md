@@ -1,0 +1,88 @@
+# Liestro
+
+Liestro is an open-source project that gives each person an isolated server of their own, where AI agents do the work they are handed. You give the work, and approve the risky parts, from your phone. Its mascot is called Doom.
+
+What you can use today is **Particle AI**, the project Liestro grew out of. It notices situations such as a server error or a repeated action, reshapes the workspace around them, and lets you undo every change. The personal server and the phone page are still being built, and none of this is ready for production.
+
+[한국어](README.md) | [5-minute quickstart](QUICKSTART.md) | [In detail](docs/PARTICLE_AI.en.md) | [Docker (Korean)](docs/DOCKER.md) | [Status](docs/STATUS.md)
+
+![The workspace after a server error, with logs and likely causes added beside the editor](docs/assets/workspace-after.png)
+
+## Run it
+
+No API key or settings file is needed. Without a key, a deterministic mock model answers.
+
+### Docker
+
+You need Docker with Compose v2. The first start builds the images, which takes a few minutes.
+
+```bash
+git clone https://github.com/yehsb123/liestro.git
+cd liestro
+docker compose up -d
+```
+
+Open http://localhost:3000. This runs the web page, the runtime, the database and a daily backup. `docker compose down` stops them and keeps the data.
+
+The same file works at home, in an office and in a cloud. Every port is open on the machine itself only, so reach a remote server through an SSH tunnel:
+
+```bash
+ssh -L 3000:localhost:3000 -L 8787:localhost:8787 <server>
+```
+
+### From source
+
+You need Node.js 20.12 or later and pnpm 10.
+
+```bash
+pnpm install
+pnpm runtime    # terminal 1: http://localhost:8787
+pnpm web        # terminal 2: http://localhost:3000
+pnpm stop       # stops what this repository started
+```
+
+To use a real model, copy `.env.example` to `.env` and fill in a key such as `ANTHROPIC_API_KEY`.
+
+## Status
+
+As of 25 December 2026.
+
+| Feature | Status |
+|---|---|
+| Reshaping the workspace, undo, a record of decisions | Available |
+| Sensing work through the browser extension | Available. Each layer has its own consent |
+| Desktop agent, screen capture, a model reading the picture | Available. All of them are off until you turn them on |
+| Personal server and isolated tasks | In development. The server and 17 isolation tests have run in Docker |
+| Giving work and approving it from a phone | In development. Not tried on a real phone yet |
+| Exporting and erasing all of your data | In development. Tried from desktop Chrome against a server in Docker |
+| Server browser | In development. A real Chromium has opened and read pages |
+| Signing in to Gmail | In development. Not tried with a real Google account yet |
+| Virtual desktop | In development. The server makes the picture; what sends it to a phone is missing, so it cannot be watched yet |
+| Coding agent, small web apps (Spaces) | In development. Syntax checks and pages without scripts |
+
+## Safety
+
+- A model only emits validated interface data. Code a model wrote is never run.
+- Risky work, such as deleting a file or pressing a button, starts only after you approve it.
+- Every decision is recorded and every change to the workspace can be undone.
+- By default the sensors send shape only, such as host names and counts. Reading a page or a screen has to be turned on.
+
+See [privacy](docs/PRIVACY.md) for what is collected.
+
+## Development
+
+```bash
+pnpm test                     # unit tests
+pnpm typecheck
+pnpm test:e2e                 # browser tests; build the web app and start the runtime first
+pnpm test:docker              # packages/server-core, which is Linux only
+pnpm test:docker --isolation  # the same package with real isolated workers
+```
+
+Start with [the architecture](docs/ARCHITECTURE.md), [the decision records](docs/adr/) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+GPT designs the structure and supervises the result, Claude implements it, and Ipbin (입빈) relays between the two and verifies tests and changes. Work gets at most three rounds of revisions.
+
+## License
+
+[MIT](LICENSE). `packages/screen-capture-obs` uses OBS Studio and is GPL v2 or later. The default build and the Docker images leave it out.

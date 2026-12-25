@@ -159,9 +159,11 @@ const STATUS: Partial<Record<RefusalCode, number>> = {
   sandbox_unavailable: 503,
 };
 
+/** A stranger is not told which sessions there are. */
+const toldOf = (code: RefusalCode): RefusalCode => (code === "not_owner" ? "session_not_found" : code);
+
 function refusal(code: RefusalCode): Reply {
-  // a stranger is not told which sessions there are
-  const told = code === "not_owner" ? "session_not_found" : code;
+  const told = toldOf(code);
   return { status: STATUS[told] ?? 409, body: { code: told } };
 }
 
@@ -336,7 +338,9 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const { messages } = await call.body(z.object({ messages: z.unknown() }).strict());
       const write = eventStream(call);
       const chat = { store: sessions, model: deps.chatModel(call.actor), signal: call.left };
-      for await (const event of streamChat(chat, id, messages, contextOf(call))) await write(event.type, event);
+      for await (const event of streamChat(chat, id, messages, contextOf(call))) {
+        await write(event.type, event.type === "refused" ? { ...event, code: toldOf(event.code) } : event);
+      }
       call.res.end();
       return undefined;
     },
@@ -401,7 +405,17 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       deps.confirmPresence ? ok({ challenge: challenges.device.issue(actor), expiresInMs: PRESENCE_TTL_MS }) : refusal("presence_required"),
     "POST /v1/devices": async (call) => {
       if (!(await presentFor(call, "device"))) return refusal("presence_required");
-      return { status: 201, body: { code: pairings.offer(call.actor.id, call.actor.deviceId), expiresInMs: PAIRING_TTL_MS } };
+      // unlocking takes as long as the person does, and the device may have been cut off in the meantime
+      const cutOff = await callerFault(contextOf(call), "");
+      if (cutOff) return refusal(cutOff);
+      const code = pairings.offer(call.actor.id, call.actor.deviceId);
+      // or while that answer was on its way, with its codes withdrawn before this one was made
+      const late = await callerFault(contextOf(call), "");
+      if (late) {
+        if (call.actor.deviceId !== undefined) pairings.withdraw(call.actor.id, call.actor.deviceId);
+        return refusal(late);
+      }
+      return { status: 201, body: { code, expiresInMs: PAIRING_TTL_MS } };
     },
     "POST /v1/devices/:a/revoke": async ({ actor }, deviceId) => {
       const result = await deps.revoke({ kind: "device", userId: actor.id, deviceId }, actor);
@@ -427,7 +441,14 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     "POST /v1/presence": async (call) => {
       const { challenge, response } = await call.body(NewKey);
       const registered = challenges.key.take(call.actor, challenge) && (await deps.deviceKeys?.register(call.actor, response, challenge));
-      return registered ? { status: 201, body: {} } : { status: 403, body: { code: "key_refused" } };
+      if (!registered) return { status: 403, body: { code: "key_refused" } };
+      // it may have been cut off, and its key removed, before this one was saved
+      const fault = await callerFault(contextOf(call), "");
+      if (fault) {
+        if (call.actor.deviceId !== undefined) await deps.deviceKeys?.remove(call.actor.id, call.actor.deviceId);
+        return refusal(fault);
+      }
+      return { status: 201, body: {} };
     },
 
     "GET /v1/connections": async ({ actor }) => {

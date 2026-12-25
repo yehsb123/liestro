@@ -1,6 +1,6 @@
 # ADR 0019: A worker with a screen, and which WebRTC library
 
-- Status: The worker is accepted, not yet run (see `docs/STATUS.md`). The library is proposed, not added
+- Status: The worker is accepted and was run (see `docs/STATUS.md`). The library is proposed, not added
 - Date: 2026-12-25
 - Changes: ADR 0018, which had no worker with a screen
 

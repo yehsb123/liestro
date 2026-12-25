@@ -69,7 +69,7 @@ export function PresencePanel({
         <div className="presence-pop" role="dialog" aria-label={t("presenceTitle", lang)}>
           <div className="panel-title" style={{ marginBottom: 10 }}>
             <span>{t("presenceTitle", lang)}</span>
-            <button className="btn muted" style={{ padding: "2px 10px" }} onClick={() => setShowPresence(false)}>✕</button>
+            <button className="btn muted" style={{ padding: "2px 10px" }} aria-label={t("close", lang)} onClick={() => setShowPresence(false)}>✕</button>
           </div>
           <div className="kv">
             <span className="k">{t("presenceState", lang)}</span><span>{t(presence, lang)}</span>

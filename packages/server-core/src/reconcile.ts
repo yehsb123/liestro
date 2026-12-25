@@ -13,6 +13,8 @@ export interface WorkerContainers {
   list(): Promise<WorkerContainer[]>;
   /** Resolves only when the container is gone. */
   remove(workerId: string): Promise<void>;
+  /** Workers `list` leaves out, because what was written down about them cannot be read. */
+  unreadable?(): Promise<string[]>;
 }
 
 export type ReconcileReport = {
@@ -80,10 +82,17 @@ export async function reconcile(deps: {
 
   await attempt("leases", () => ledger.lapse());
 
+  // Not a failure, or one damaged file would keep the server from starting until somebody deletes it.
+  const unreadable = new Set<string>();
+  await attempt("unreadable records", async () => {
+    for (const workerId of (await containers.unreadable?.()) ?? []) unreadable.add(workerId);
+  });
+
   await attempt("claims", async () => {
     for (const run of await ledger.unsettled(graceMs)) {
       let gone = false;
       await attempt(`container of ${run.workerId}`, async () => {
+        if (unreadable.has(run.workerId)) return;
         await containers.remove(run.workerId);
         gone = true;
       });

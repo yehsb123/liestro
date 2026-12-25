@@ -95,7 +95,7 @@ const ACTIONS: UIComponent = {
 };
 
 /** Build the incident panel (id "incident") for a given problem kind. */
-function incidentPanel(kind: IncidentKind): UIComponent {
+export function incidentPanel(kind: IncidentKind): UIComponent {
   if (kind === "build_failure") {
     return {
       id: "incident",

@@ -46,6 +46,7 @@ async function saveStep(
   const fault = await callerFault(context, sessionId);
   // nobody vouched for this caller, so the name they gave is not written into anybody's trail
   if (fault === "unauthenticated") return { ok: false, code: fault };
+  let refused: RefusalCode | undefined;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     const loaded = await store.load(sessionId);
     if (!loaded) return { ok: false, code: "session_not_found" };
@@ -55,10 +56,12 @@ async function saveStep(
     const saved =
       step.audit.length === 0 ||
       (await store.commit({ expectedSeq: current.auditSeq, state: step.state, audit: step.audit }));
+    refused = step.ok ? undefined : step.code;
     if (!saved) continue;
     return step.ok ? { ok: true, state: step.state } : { ok: false, code: step.code };
   }
-  return { ok: false, code: "conflict" };
+  // a stranger told of a conflict would learn from it that there is a session
+  return { ok: false, code: refused ?? "conflict" };
 }
 
 /**

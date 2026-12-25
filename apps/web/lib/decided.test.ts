@@ -81,6 +81,13 @@ describe("a frame asking about a capability", () => {
     expect(parsed).not.toBeNull();
   });
 
+  it("hands on only the ones it checked, not the list as it arrived", () => {
+    // the check read the list and the body was still given the original, null and all
+    const parsed = parseServerMessage(asked({ approvals: [null, APPROVAL, { id: "half" }, 7] }), S);
+    expect(parsed).toMatchObject({ approvals: [{ id: APPROVAL.id }] });
+    expect((parsed as unknown as { approvals: unknown[] }).approvals).toHaveLength(1);
+  });
+
   it("is dropped when an approval says a risk that is not a risk", () => {
     expect(parseServerMessage(asked({ approvals: [{ ...APPROVAL, risk: "catastrophic" }] }), S)).toBeNull();
   });

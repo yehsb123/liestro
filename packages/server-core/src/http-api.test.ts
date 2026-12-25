@@ -17,6 +17,7 @@ import {
   encodeCredential,
   revokeAccess,
   signIdentity,
+  subjectKey,
   vapidKey,
   withNotices,
   WebPush,
@@ -286,6 +287,16 @@ describe("the way in over HTTP", () => {
     expect(events.at(-1).type).toBe("done");
   });
 
+  it("streams a stranger the same for a session of somebody else and for none", async () => {
+    const { owner, stranger } = await setup();
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const heard = async (id: string) =>
+      (await stranger.call("POST", `/v1/sessions/${id}/chat`, { messages: [{ role: "user", text: "hello" }] })).text();
+    const theirs = await heard("s");
+    expect(theirs).toContain("session_not_found");
+    expect(theirs).toBe(await heard("none"));
+  });
+
   it("tells the owner that something waits for them, and not what", async () => {
     const { owner } = await setup();
     await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
@@ -501,5 +512,64 @@ describe("the way in over HTTP", () => {
     chain[1]!.record.kind = "nothing.happened";
     store.listAuditChain = async () => chain;
     expect((await owner.ask("GET", "/v1/sessions/s/audit/check")).body).toEqual({ ok: false, reason: "edited", seq: 2 });
+  });
+});
+
+describe("a device that is cut off while it registers its lock", () => {
+  it("leaves no key behind", async () => {
+    const at = { origin: "https://liestro.example", rpId: "liestro.example" };
+    const held = new Map<string, DeviceKeyRecord>();
+    const pairedAt = new Date().toISOString();
+    const keys = new DeviceKeys({
+      store: { put: async (key, record) => void held.set(key, record), get: async (key) => held.get(key), delete: async (key) => held.delete(key) },
+      devices: { get: async () => ({ ownerId: "owner", deviceId: "phone", pairedAt, renewedAt: pairedAt }) },
+      address: at,
+      clock: () => new Date().toISOString(),
+    });
+    let cutOff = async (): Promise<unknown> => undefined;
+    const deviceKeys = {
+      of: keys.of.bind(keys),
+      remove: keys.remove.bind(keys),
+      // the key was checked, and the device is cut off before it is saved
+      register: async (...asked: Parameters<typeof keys.register>) => (await cutOff(), keys.register(...asked)),
+    };
+    const { owner, as, pairings } = await setup(keys.confirm, { deviceKeys });
+    const tablet = as(encodeCredential(pairings.renew("owner", "tablet")));
+    cutOff = () => tablet.ask("POST", "/v1/devices/phone/revoke");
+    const { challenge } = (await owner.ask("POST", "/v1/presence/challenge", { for: "key" })).body;
+    const answer = await owner.ask("POST", "/v1/presence", { challenge, response: createAuthenticator(at).create(challenge) });
+    expect(answer.status).toBe(401);
+    expect(held.size).toBe(0);
+  });
+});
+
+describe("a device that is cut off while it adds another", () => {
+  /** `cutOff` is called at the moment the test is about. */
+  async function race(when: "unlocking" | "checking") {
+    let cutOff = async (): Promise<unknown> => undefined;
+    let armed = false;
+    const revoked = new Set<string>();
+    const { keys, clock, ...made } = await setup(async () => (when === "unlocking" ? await cutOff() : (armed = true), true), {
+      authenticate: (credential) => {
+        const isRevoked = async (_id: string, subjects: readonly string[]) => {
+          const answer = subjects.some((subject) => revoked.has(subject));
+          // the ledger has answered, and the device is cut off before the answer arrives
+          if (armed) {
+            armed = false;
+            await cutOff();
+          }
+          return answer;
+        };
+        return authenticate(credential, { keys, isRevoked }, clock());
+      },
+      revoke: async () => (revoked.add(subjectKey({ kind: "device", userId: "owner", deviceId: "phone" })), { ok: true, sessions: [], pending: [] }),
+    });
+    const tablet = made.as(encodeCredential(made.pairings.renew("owner", "tablet")));
+    cutOff = () => tablet.ask("POST", "/v1/devices/phone/revoke");
+    return made.offer();
+  }
+
+  it.each(["unlocking", "checking"] as const)("gets no code when that happens during %s", async (when) => {
+    expect(await race(when)).toEqual({ status: 401, body: { code: "identity_revoked" } });
   });
 });
