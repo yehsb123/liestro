@@ -24,7 +24,9 @@
   never an address or a header. Each one needs an approval, reading included.
 - **The outside is a contract where nothing could be installed.** `BrowserLauncher`,
   `ConnectorTransport` and `DesktopScreens` say what an implementation owes. Without one, the task is
-  refused and stays in the queue. `createEgressProxy` is code, but no worker network uses it yet.
+  refused and stays in the queue. The pump tries it again at every sweep, and the trail says why it
+  could not start once for each reason and not each time. `createEgressProxy` is code, but no worker
+  network uses it yet.
 
 ## Consequences
 
