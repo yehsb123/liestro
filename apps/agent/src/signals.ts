@@ -28,8 +28,9 @@ export function classifyLine(line: string): Outcome | null {
   const l = line.trim();
   if (!l) return null;
   // build — checked first: "error TS2345" lines are compiler, not test, failures
-  if (/error TS\d+/.test(l) || /Failed to compile/i.test(l) || /Build failed/i.test(l) || /Found \d+ errors?/i.test(l)) return "build_fail";
-  if (/Compiled successfully/i.test(l) || /✓ Compiled/.test(l) || /Build completed/i.test(l) || /\bbuilt in \d+/.test(l) || /Build succeeded/i.test(l)) return "build_ok";
+  if (/error TS\d+/.test(l) || /Failed to compile/i.test(l) || /Build failed/i.test(l) || /Found (?!0\b)\d+ errors?/i.test(l)) return "build_fail";
+  // "Found 0 errors" is the only line a watching tsc prints when the project compiles
+  if (/Found 0 errors/i.test(l) || /Compiled successfully/i.test(l) || /✓ Compiled/.test(l) || /Build completed/i.test(l) || /\bbuilt in \d+/.test(l) || /Build succeeded/i.test(l)) return "build_ok";
   // tests — SUMMARY lines only. The bare "<n> failed / failing" forms must begin the line:
   // an app log piped through the agent says things like "GET /users/42 failed with 500" or
   // "3 failed login attempts", and neither is a test run changing state.

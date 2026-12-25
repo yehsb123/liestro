@@ -49,6 +49,23 @@ describe("classifyLine — an app log is not a test result", () => {
   });
 });
 
+describe("a compiler that found nothing wrong", () => {
+  it("is a build that passed, not one that failed with zero errors", () => {
+    // what `tsc --watch` prints every time the project compiles
+    expect(classifyLine("[3:41:07 PM] Found 0 errors. Watching for file changes.")).toBe("build_ok");
+    expect(classifyLine("Found 0 errors.")).toBe("build_ok");
+    expect(classifyLine("Found 10 errors in 2 files.")).toBe("build_fail");
+    expect(classifyLine("Found 1 error in src/a.ts:3")).toBe("build_fail");
+  });
+
+  it("says nothing on a clean start, and is the recovery after a broken build", () => {
+    const t = new OutputTracker();
+    expect(t.feed("Found 0 errors. Watching for file changes.")).toBeNull();
+    expect(t.feed("Found 2 errors. Watching for file changes.")).toMatchObject({ type: "development.build_failed", payload: { errors: 2 } });
+    expect(t.feed("Found 0 errors. Watching for file changes.")?.type).toBe("development.build_succeeded");
+  });
+});
+
 describe("OutputTracker — a watch run reports transitions, not every line", () => {
   it("stays quiet while the state holds and speaks only when it flips", () => {
     const t = new OutputTracker();
