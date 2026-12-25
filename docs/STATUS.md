@@ -2,6 +2,42 @@
 
 Updated at the end of each phase.
 
+## Docker verified for the first time, and the review fixes (2026-12-25)
+
+Run on Windows 11 with Docker Desktop (WSL2). This replaces the two "not verified" notes below.
+
+- The images build and `docker compose --profile server up -d --wait` turns healthy. After an event and a
+  restart, the event is in Postgres and `POST /api/sessions/:id/resume` brings the open problem back.
+- Real bubblewrap workers: 13 of 13 (`pnpm test:docker --isolation`). The 9 failures recorded on December 24
+  came from that machine's AppArmor.
+- Real Docker workers and a real Postgres (`pnpm test:integration`): 15 of 16 on Windows. The other one
+  listens on the address containers know the host by, which Docker Desktop keeps inside its own machine, and it
+  passes against a Docker daemon on Linux.
+- `packages/server-core` is Linux only. On Windows 36 of its tests fail on directory fsync, Unix sockets and
+  links, so `pnpm test:docker` runs them in a container.
+- The extension did not build in this repository: its icons and the screenshots had been left behind in the
+  move. They are back.
+- The phone page against that server, in desktop Chrome with a virtual authenticator: pairing, an approval that
+  is refused without the screen lock and goes through with it, files, memory, a Space from draft to closed, a
+  second device and cutting it off. A real phone has not been tried, nor have the `tls` profile, a direct
+  Ubuntu install, ARM, a live Kafka broker and restoring a backup.
+- Three rounds of review found defects between parts that each passed their own tests: who may approve and what
+  a stranger can learn (server), changes held by a guard and never applied (runtime), two runtimes writing to
+  one screen (web), and values that sensors should not have sent. The fixes have regression tests.
+- What changes for people who already run this: a runtime reached by another name than localhost needs that
+  name in `DM_ALLOWED_HOSTS`. Devices paired with a server before have to be added again, to register their
+  screen lock. The database password may hold only letters and digits. Below autonomy level 2 the body does
+  not change by itself, and the server and the local runtime each keep a level of their own.
+
+Known and not fixed:
+
+- Whoever creates a server session may name it, and a name somebody else uses is refused. That tells them the
+  session exists. Names the server makes up cannot be guessed; closing this means the API stops taking one.
+- Two tabs on one runtime session share one record of who is typing, so one can release the other's panel.
+- After more than 25 seconds without a socket, the body may take up to 65 seconds to come back.
+- Session state grows without a limit, and the server container shares a network and a database superuser with
+  the runtime.
+
 ## P0: presence, locks and egress per session (2026-12-25): see ADR 0016
 
 **Not verified, so not done.** The design is approved and deployment is on hold. The session that wrote this
