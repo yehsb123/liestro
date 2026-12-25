@@ -100,9 +100,12 @@ export function captureApps(raw: unknown, name = "DM_CAPTURE_APPS"): string[] {
   const written = String(raw).split(",").map((s) => s.trim()).filter(Boolean);
   const apps: string[] = [];
   const seen = new Set<string>();
-  for (const app of written) {
+  for (const typed of written) {
+    // the window reader names a program without its extension, so a name kept with one would be
+    // a program that is never in front and a layer that never says why
+    const app = typed.replace(/\.exe$/i, "");
     if (app.length > MAX_NAME || !PROGRAM_NAME.test(app)) {
-      throw new Error(`${name} lists programs by name — letters, digits, dots, dashes, underscores or spaces, at most ${MAX_NAME} characters; got ${JSON.stringify(app)}`);
+      throw new Error(`${name} lists programs by name — letters, digits, dots, dashes, underscores or spaces, at most ${MAX_NAME} characters; got ${JSON.stringify(typed)}`);
     }
     // a program is matched by name without regard to case, so two spellings of one program are
     // one program, and declaring both would say the camera is pointed at two windows
