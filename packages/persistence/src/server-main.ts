@@ -17,6 +17,7 @@ import {
   MockPlanner,
   ModelPlanner,
   OutputFiles,
+  PasskeyRecord,
   PushContact,
   PushSubscriptionRecord,
   SandboxPreference,
@@ -32,11 +33,13 @@ import {
   createApiHandler,
   createNoticeHub,
   createPairings,
+  createPasskeys,
   createSpaceHandler,
   createTaskPump,
   dockerCandidate,
   fileTool,
   memoryTool,
+  passkeySite,
   revokeAccess,
   runDueSchedules,
   signIdentity,
@@ -67,8 +70,9 @@ import { stateFolders } from "./state-folders";
  * services outside need bubblewrap. What it has no worker for is refused and stays in the queue until
  * its approval lapses.
  *
- * Nothing here can tell yet whether a person has unlocked their device, so it approves nothing and lets
- * no device add another. The way to add one is `LIESTRO_PAIR_OWNER`, for whoever runs the machine.
+ * A yes and a new device need the lock of a device that is already in. The first one is added with
+ * `LIESTRO_PAIR_OWNER`, by whoever runs the machine. Where browsers offer no WebAuthn, on a bare IP
+ * address or without TLS, nobody's lock can be checked and both are refused.
  */
 
 const SWEEP_MS = 30_000;
@@ -286,6 +290,8 @@ async function main(): Promise<void> {
     endings.push(() => sharing.closeAll());
 
     const pairings = createPairings({ keys: keys.identity, clock });
+    const site = passkeySite(publicUrl);
+    const passkeys = site && createPasskeys({ site, store: new JsonFiles<PasskeyRecord>(folders.passkeys, PasskeyRecord), clock });
     const chatModel = (owner: Actor) => chatModelFor(model, secrets, owner);
     const api = createApiHandler({
       sessions,
@@ -301,6 +307,8 @@ async function main(): Promise<void> {
       sharing,
       pairings,
       devices: new JsonFiles<DeviceRecord>(folders.devices, DeviceRecord),
+      confirmPresence: passkeys?.confirm,
+      passkeys,
       egress,
       notices,
       readOutput,
@@ -337,7 +345,9 @@ async function main(): Promise<void> {
 
     stopOnSignals({ stop: endAll }, process, say);
     say(`ready on ${publicUrl}, workers run in ${server.sandbox}, answers come from ${model.provider}`);
-    say("approvals and adding a device from another one are refused: this server cannot check a device's lock yet");
+    if (!passkeys) {
+      say("approvals and adding a device from another one are refused: a device's lock can be checked only when LIESTRO_PUBLIC_URL is an https address with a host name, or http://localhost");
+    }
     // whoever sees this line can become the owner once, so it is printed only when asked for
     if (pairFor) say(`open within ten minutes on the device to add: ${publicUrl}/#pair=${pairings.offer(pairFor)}`);
   } catch (error) {

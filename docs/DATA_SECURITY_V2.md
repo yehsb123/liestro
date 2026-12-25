@@ -10,8 +10,8 @@
 | 항목 | 있는 코드 | 아직 없는 부분 |
 |---|---|---|
 | Secret Broker | 인터페이스, AES-256-GCM 구현, 메모리 보관함 (`secrets.ts`) | 디스크 보관함, 키 보관 장치, 키 교체 작업 |
-| 승인 검증 | 변조, 재사용, 만료 검사 (`approval.ts`), 사설 주소 거부 (`policy.ts`), 본인 확인이 없으면 거절 (`presence.ts`, `http-api.ts`) | 폰 잠금 확인(WebAuthn) |
-| 신원 확인 | 서명한 자격증명 검증, 사용자·에이전트·서버·워커 구분 (`identity.ts`), 기기 등록과 목록 (`pairing.ts`, `devices.ts`) | 폰 잠금 확인(WebAuthn) |
+| 승인 검증 | 변조, 재사용, 만료 검사 (`approval.ts`), 사설 주소 거부 (`policy.ts`), 본인 확인이 없으면 거절 (`presence.ts`, `http-api.ts`), 폰 잠금 확인 (`webauthn.ts`, `passkeys.ts`) | 실제 폰에서 폰 잠금 확인 |
+| 신원 확인 | 서명한 자격증명 검증, 사용자·에이전트·서버·워커 구분 (`identity.ts`), 기기 등록과 목록 (`pairing.ts`, `devices.ts`), 폰 잠금 확인 (`webauthn.ts`, `passkeys.ts`) | 실제 폰에서 폰 잠금 확인 |
 | 실행 권한 | 한 번만 쓰는 60초짜리 권한 (`execution.ts`), 격리 보고서 검증 (`isolation-proof.ts`), Postgres 공유 장부 (`packages/persistence/src/server-store.ts`) | 실제 환경 검증 |
 | 권한 철회 | 사용자·기기·세션·에이전트 철회 (`revocation.ts`), 실행 중 확인 (`lease.ts`), 기기 끊기 화면 (`phone-page.ts`) | 에이전트 철회 화면 |
 | 멈춘 작업 정리 | 만료된 실행과 남은 컨테이너 정리 (`reconcile.ts`) | 주기적으로 부르는 서버 프로세스 |
@@ -36,7 +36,7 @@
 | `spaces` | 작은 웹앱의 소스와 데이터 | 사용자 | 실행기 | 작업 영역 | 포함 | 내용 |
 | `task_output` | 작업 결과 파일 | 사용자 | 실행기 | 작업 영역 | 포함 | 내용 |
 | `deletion_ledger` | 삭제한 항목의 기록 | 서버 | 데이터 관리 모듈 | 제어 영역 | 따로 보관 | 내용 |
-| `devices` | 기기 이름, 등록한 시각, 마지막 연결 시각 | 사용자 | HTTP API | 제어 영역 | 제외 | 내용 |
+| `devices` | 기기 이름, 등록한 시각, 마지막 연결 시각, 화면 잠금의 공개키와 사용 횟수 | 사용자 | HTTP API | 제어 영역 | 제외 | 내용 |
 | `egress_log` | 세션별 연결 시도: 시각, 호스트, 결과 | 서버 | 출구 프록시 | 제어 영역 | 제외 | 내용 |
 
 `egress_log` 에는 주소의 경로와 주고받은 내용이 없습니다. 감사 기록과 달리 해시로 묶지 않으며, 세션마다 1MB 파일

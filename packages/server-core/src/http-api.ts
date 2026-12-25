@@ -16,6 +16,7 @@ import type { EgressLog } from "./egress-policy";
 import { isVerifiedOwner, type Authenticated, type SignedIdentity } from "./identity";
 import type { NoticeHub } from "./notifications";
 import { PAIRING_TTL_MS, type Pairings } from "./pairing";
+import type { Passkeys } from "./passkeys";
 import { phoneFiles, phonePage } from "./phone-page";
 import type { SessionStore } from "./ports";
 import { PRESENCE_TTL_MS, createPresenceChallenges, type ConfirmPresence } from "./presence";
@@ -103,6 +104,8 @@ export type ApiDeps = {
   revoke: (subject: unknown, by: Actor) => Promise<RevocationResult>;
   /** Asked before every approval and before a new device is let in. Without it both are refused. */
   confirmPresence?: ConfirmPresence;
+  /** lets a device enrol its lock right after it was paired; without it no device is offered that */
+  passkeys?: Pick<Passkeys, "rpId" | "invite" | "enrol" | "forget">;
   /** without it a notice reaches an open page only, and the page offers nothing else */
   push?: WebPush;
   /** the relays a viewer of a desktop may use; without it, direct connections only */
@@ -370,7 +373,31 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const { challenge, assertion } = await call.body(NewDevice);
       const asked = challenge !== undefined && challenges.take(call.actor, challenge);
       if (!asked || !(await present(call.actor, assertion, challenge))) return refusal("presence_required");
-      return { status: 201, body: { code: pairings.offer(call.actor.id, call.actor.deviceId), expiresInMs: PAIRING_TTL_MS } };
+      // unlocking takes as long as the person does, and the device may have been cut off in the meantime
+      const cutOff = await callerFault(contextOf(call), "");
+      if (cutOff) return refusal(cutOff);
+      const code = pairings.offer(call.actor.id, call.actor.deviceId);
+      // or while that answer was on its way, with its codes withdrawn before this one was made
+      const late = await callerFault(contextOf(call), "");
+      if (late) {
+        if (call.actor.deviceId !== undefined) pairings.withdraw(call.actor.id, call.actor.deviceId);
+        return refusal(late);
+      }
+      return { status: 201, body: { code, expiresInMs: PAIRING_TTL_MS } };
+    },
+    // the credential says which device it is, and the invitation inside says that it was paired just now
+    "POST /v1/devices/lock": async (call) => {
+      const registration = await call.body(z.unknown());
+      const { id: ownerId, deviceId } = call.actor;
+      const enrolled = deviceId !== undefined && (await deps.passkeys?.enrol({ ownerId, deviceId }, registration)) === true;
+      if (!enrolled) return { status: 403, body: { code: "lock_refused" } };
+      // it may have been cut off, and its lock forgotten, before this one was saved
+      const fault = await callerFault(contextOf(call), "");
+      if (fault) {
+        await deps.passkeys?.forget({ ownerId, deviceId });
+        return refusal(fault);
+      }
+      return { status: 201, body: {} };
     },
     "POST /v1/devices/:a/revoke": async ({ actor }, deviceId) => {
       const result = await deps.revoke({ kind: "device", userId: actor.id, deviceId }, actor);
@@ -380,6 +407,7 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       await devices.delete(deviceKey(actor.id, deviceId)).catch(() => deps.say("a withdrawn device is still on the list"));
       // if this fails, it is removed when the next push asks about the device
       await deps.push?.unsubscribe(actor.id, deviceId).catch(() => undefined);
+      await deps.passkeys?.forget({ ownerId: actor.id, deviceId }).catch(() => deps.say("the lock of a withdrawn device is still kept"));
       return ok({ sessions: result.sessions, pending: result.pending });
     },
 
@@ -455,7 +483,10 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       if (!credential || deviceId === undefined) return { status: 403, body: { code: "pairing_refused" } };
       // before it is let in, so that there is no device its owner cannot see
       await noteDevice(devices, { ownerId: credential.claims.id, deviceId, ...(name ? { name } : {}) }, clock());
-      return { status: 201, body: { credential: encodeCredential(credential), deviceId } };
+      const { passkeys } = deps;
+      // here and nowhere else, so that a credential alone never leads to one
+      const lock = passkeys && { challenge: passkeys.invite({ ownerId: credential.claims.id, deviceId }), rpId: passkeys.rpId };
+      return { status: 201, body: { credential: encodeCredential(credential), deviceId, ...(lock ? { lock } : {}) } };
     }
 
     const who = await deps.authenticate(credentialIn(req));

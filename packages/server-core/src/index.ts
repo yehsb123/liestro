@@ -46,6 +46,8 @@ export * from "./schedules";
 export * from "./notifications";
 export * from "./pairing";
 export * from "./presence";
+export * from "./webauthn";
+export * from "./passkeys";
 export * from "./devices";
 export * from "./surface-locks";
 export * from "./egress-policy";
