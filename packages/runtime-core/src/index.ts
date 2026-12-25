@@ -25,7 +25,7 @@ import {
   CapabilityRegistry,
   type ExecutionOutcome,
 } from "@particle/capability-core";
-import { evaluatePlan, ApprovalStore, MAX_APPROVALS, type PermissionEvaluation } from "@particle/permission-engine";
+import { evaluatePlan, canReshape, ApprovalStore, MAX_APPROVALS, type PermissionEvaluation } from "@particle/permission-engine";
 import {
   applyPatch,
   MorphApplyError,
@@ -188,7 +188,7 @@ export class RuntimeCore {
         this.sessions.delete(oldest);
       }
       s = {
-        world: emptyWorldState(sessionId, this.deps.clock.iso()),
+        world: this.freshWorld(sessionId),
         blueprint: developmentBlueprint(this.deps.clock.iso()),
         history: new MorphHistory(),
         morphMeta: [],
@@ -203,6 +203,11 @@ export class RuntimeCore {
     return s;
   }
 
+  /** What a session believes before anything has happened in it, the level in force included. */
+  private freshWorld(sessionId: string): WorldState {
+    return { ...emptyWorldState(sessionId, this.deps.clock.iso()), autonomy: { level: this.autonomyLevel } };
+  }
+
   /** Per-session experience (working/episodic/preference/pattern). */
   memoryFor(sessionId: string): MemorySystem {
     return this.session(sessionId).memory;
@@ -211,9 +216,14 @@ export class RuntimeCore {
   getAutonomyLevel(): AutonomyLevel {
     return this.autonomyLevel;
   }
-  /** Change the autonomy level — governs which capability risks auto-run vs need approval. */
+  /**
+   * Change the autonomy level — governs which capability risks auto-run vs need approval, and
+   * whether the body may be reshaped at all. The belief carries the level to the model and to
+   * every watching body, so it is told too.
+   */
   setAutonomyLevel(level: AutonomyLevel): void {
     this.autonomyLevel = level;
+    for (const s of this.sessions.values()) s.world = { ...s.world, autonomy: { level } };
   }
 
   getWorld(sessionId: string): WorldState {
@@ -250,7 +260,7 @@ export class RuntimeCore {
 
   /** Read without creating: an unknown id yields a fresh default and leaves the LRU untouched. */
   peekWorld(sessionId: string): WorldState {
-    return this.sessions.get(sessionId)?.world ?? emptyWorldState(sessionId, this.deps.clock.iso());
+    return this.sessions.get(sessionId)?.world ?? this.freshWorld(sessionId);
   }
   peekBlueprint(sessionId: string): UIBlueprint {
     return this.sessions.get(sessionId)?.blueprint ?? developmentBlueprint(this.deps.clock.iso());
@@ -265,7 +275,8 @@ export class RuntimeCore {
     // what does not parse is refused here and the session keeps what it already had.
     const world = state.world ? WorldStateSchema.safeParse(state.world) : undefined;
     const blueprint = state.blueprint ? UIBlueprintSchema.safeParse(state.blueprint) : undefined;
-    if (world?.success) s.world = world.data;
+    // the level is this runtime's setting, not something an earlier process gets to put back
+    if (world?.success) s.world = { ...world.data, autonomy: { level: this.autonomyLevel } };
     if (blueprint?.success) {
       s.blueprint = blueprint.data;
       // the undo stack described the OLD blueprint — inverses would target ids that may not exist
@@ -488,7 +499,17 @@ export class RuntimeCore {
     }
     let patternSuggestions: PatternCandidate[] = [];
 
-    if (desired) {
+    if (desired && !canReshape(this.autonomyLevel)) {
+      morph.guardReasonCodes.push("autonomy_below_adaptive");
+      morph.dropped = desired.operations.map((op) => `${op.op}:autonomy_below_adaptive`);
+      audit.push(
+        this.record(event.sessionId, "morph_blocked", {
+          intent,
+          reasonCodes: ["autonomy_below_adaptive"],
+          autonomyLevel: this.autonomyLevel,
+        }),
+      );
+    } else if (desired) {
       const deEscalation = intent === "restore_normal";
       // De-escalations (reducing the UI back to normal) are not rate-limited — neither by the
       // major-change dwell time nor by the cooldown — since they reduce, not add, complexity.
