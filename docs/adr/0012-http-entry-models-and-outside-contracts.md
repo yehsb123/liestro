@@ -32,6 +32,8 @@
 
 - Every browser task gets a new browser. What one task typed into a form is gone at the next, so a
   form cannot yet be filled and sent in two steps.
+- A Space goes offline with its session: a stopped one takes no `space.delete`, so its links would have
+  stayed public for good. That includes a session that a restore brought back, which is stopped.
 - The page keeps its credential in the browser's storage. Nothing else may be served from its origin.
 - Notices reach a page that is open. There is no web push and no installable app.
 - Presence is only a hook, `confirmPresence`. Until WebAuthn is behind it, an unlocked phone approves.
