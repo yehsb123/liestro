@@ -79,6 +79,7 @@ const CHROME: Record<string, { en: string; ko: string }> = {
     en: "👉 Click a button on the right (try HTTP 500). You never ask for a screen — the AI notices the event and rebuilds the workspace by itself.",
     ko: "오른쪽 버튼을 눌러보세요 (HTTP 500 추천). 화면을 요청하지 않아도 AI가 이벤트를 감지해 워크스페이스를 스스로 재구성합니다.",
   },
+  close: { en: "Close", ko: "닫기" },
   coachDismiss: { en: "Got it", ko: "확인" },
   // AI presence inspector popover (spec §23)
   presenceTitle: { en: "What is the AI doing?", ko: "AI가 지금 하는 일" },
