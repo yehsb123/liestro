@@ -188,8 +188,9 @@ function isWebPage(raw: string): boolean {
 }
 
 /** The driver's own words may quote the page or what was typed, so only the kind of failure is kept. */
-function failure(error: unknown): { status: "failed"; reason: "timeout" | "crashed" } {
-  return { status: "failed", reason: error instanceof Error && error.name === "TimeoutError" ? "timeout" : "crashed" };
+function failure(error: unknown): { status: "failed"; reason: "timeout" | "unreachable" | "crashed" } {
+  const name = error instanceof Error ? error.name : "";
+  return { status: "failed", reason: name === "TimeoutError" ? "timeout" : name === "UnreachableError" ? "unreachable" : "crashed" };
 }
 
 /**

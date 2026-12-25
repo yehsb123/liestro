@@ -100,6 +100,12 @@ describe("the protocol of Chromium", () => {
     expect(String(failed)).not.toContain("private");
   });
 
+  it("tells a page the proxy had no way to apart from a browser that broke", async () => {
+    const { page } = await open({ "Page.navigate": () => ({ frameId: "F", errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" }) });
+    const going = page.goto("https://example.com/", { timeout: 30, waitUntil: "domcontentloaded" });
+    await expect(going).rejects.toMatchObject({ name: "UnreachableError" });
+  });
+
   it("presses an element only while it lies on top", async () => {
     let looks = 0;
     // it is covered at first, and moves once when the mouse comes

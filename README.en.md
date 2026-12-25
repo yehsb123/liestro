@@ -52,11 +52,12 @@ As of 25 December 2026.
 | Reshaping the workspace, undo, a record of decisions | Available |
 | Sensing work through the browser extension | Available. Each layer has its own consent |
 | Desktop agent, screen capture, a model reading the picture | Available. All of them are off until you turn them on |
-| Personal server and isolated tasks | In development. The server and 13 isolation tests have run in Docker |
+| Personal server and isolated tasks | In development. The server and 17 isolation tests have run in Docker |
 | Giving work and approving it from a phone | In development. Not tried on a real phone yet |
 | Exporting and erasing all of your data | In development. Tried from desktop Chrome against a server in Docker |
-| Server browser, signing in to Gmail | In development. Not tried with a real Chromium or Google account yet |
-| Virtual desktop | In development. Only the code around it exists |
+| Server browser | In development. A real Chromium has opened and read pages |
+| Signing in to Gmail | In development. Not tried with a real Google account yet |
+| Virtual desktop | In development. The server makes the picture; what sends it to a phone is missing, so it cannot be watched yet |
 | Coding agent, small web apps (Spaces) | In development. Syntax checks and pages without scripts |
 
 ## Safety
