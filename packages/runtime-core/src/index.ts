@@ -342,8 +342,14 @@ export class RuntimeCore {
     if (memory.patterns?.length) m.patterns.load(memory.patterns);
   }
 
-  /** Public entry: serialize ingests per session so concurrent events cannot interleave. */
-  ingest(event: MatterEvent, attention: AttentionState = { typing: false }): Promise<IngestResult> {
+  /**
+   * Public entry: serialize ingests per session so concurrent events cannot interleave.
+   *
+   * A body that knows where its own cursor is passes `attention`. A host that does not is judged
+   * by what the belief was told through `user.focus_changed`; assuming nobody is typing instead
+   * switched focus protection off everywhere but in the browser.
+   */
+  ingest(event: MatterEvent, attention?: AttentionState): Promise<IngestResult> {
     const s = this.session(event.sessionId);
     const run = s.queue.then(() => this.runIngest(event, attention));
     // keep the chain alive even if a run rejects, so later ingests still serialize
@@ -351,7 +357,7 @@ export class RuntimeCore {
     return run;
   }
 
-  private async runIngest(event: MatterEvent, attention: AttentionState): Promise<IngestResult> {
+  private async runIngest(event: MatterEvent, attention?: AttentionState): Promise<IngestResult> {
     const s = this.session(event.sessionId);
     const audit: AuditRecord[] = [];
 
@@ -492,7 +498,7 @@ export class RuntimeCore {
       const guard = guardPatch({
         currentUI: s.blueprint,
         desiredPatch: desired,
-        attention,
+        attention: attention ?? s.world.attention,
         confidence: decision.uiPlan?.confidence ?? significance.score,
         severity: event.severity,
         now: this.deps.clock.ms(),
