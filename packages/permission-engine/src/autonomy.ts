@@ -21,6 +21,11 @@ export function canAutoRun(risk: RiskLevel, level: AutonomyLevel): boolean {
   return min !== null && level >= min;
 }
 
+/** Reshaping the interface unasked starts at the adaptive level; below it the AI may only recommend. */
+export function canReshape(level: AutonomyLevel): boolean {
+  return level >= 2;
+}
+
 export type PermissionOutcome = "authorized" | "needs_approval" | "denied";
 
 export function classify(risk: RiskLevel, level: AutonomyLevel): PermissionOutcome {

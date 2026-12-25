@@ -19,13 +19,13 @@ import {
   type PresenceState,
   type SignificanceConfig,
 } from "@particle/significance-engine";
-import { DecisionEngine } from "@particle/decision-engine";
+import { DecisionEngine, withoutUnregistered } from "@particle/decision-engine";
 import {
   CapabilityExecutor,
   CapabilityRegistry,
   type ExecutionOutcome,
 } from "@particle/capability-core";
-import { evaluatePlan, ApprovalStore, MAX_APPROVALS, type PermissionEvaluation } from "@particle/permission-engine";
+import { evaluatePlan, canReshape, ApprovalStore, MAX_APPROVALS, type PermissionEvaluation } from "@particle/permission-engine";
 import {
   applyPatch,
   MorphApplyError,
@@ -188,7 +188,7 @@ export class RuntimeCore {
         this.sessions.delete(oldest);
       }
       s = {
-        world: emptyWorldState(sessionId, this.deps.clock.iso()),
+        world: this.freshWorld(sessionId),
         blueprint: developmentBlueprint(this.deps.clock.iso()),
         history: new MorphHistory(),
         morphMeta: [],
@@ -203,6 +203,11 @@ export class RuntimeCore {
     return s;
   }
 
+  /** What a session believes before anything has happened in it, the level in force included. */
+  private freshWorld(sessionId: string): WorldState {
+    return { ...emptyWorldState(sessionId, this.deps.clock.iso()), autonomy: { level: this.autonomyLevel } };
+  }
+
   /** Per-session experience (working/episodic/preference/pattern). */
   memoryFor(sessionId: string): MemorySystem {
     return this.session(sessionId).memory;
@@ -211,9 +216,14 @@ export class RuntimeCore {
   getAutonomyLevel(): AutonomyLevel {
     return this.autonomyLevel;
   }
-  /** Change the autonomy level — governs which capability risks auto-run vs need approval. */
+  /**
+   * Change the autonomy level — governs which capability risks auto-run vs need approval, and
+   * whether the body may be reshaped at all. The belief carries the level to the model and to
+   * every watching body, so it is told too.
+   */
   setAutonomyLevel(level: AutonomyLevel): void {
     this.autonomyLevel = level;
+    for (const s of this.sessions.values()) s.world = { ...s.world, autonomy: { level } };
   }
 
   getWorld(sessionId: string): WorldState {
@@ -250,7 +260,7 @@ export class RuntimeCore {
 
   /** Read without creating: an unknown id yields a fresh default and leaves the LRU untouched. */
   peekWorld(sessionId: string): WorldState {
-    return this.sessions.get(sessionId)?.world ?? emptyWorldState(sessionId, this.deps.clock.iso());
+    return this.sessions.get(sessionId)?.world ?? this.freshWorld(sessionId);
   }
   peekBlueprint(sessionId: string): UIBlueprint {
     return this.sessions.get(sessionId)?.blueprint ?? developmentBlueprint(this.deps.clock.iso());
@@ -265,7 +275,8 @@ export class RuntimeCore {
     // what does not parse is refused here and the session keeps what it already had.
     const world = state.world ? WorldStateSchema.safeParse(state.world) : undefined;
     const blueprint = state.blueprint ? UIBlueprintSchema.safeParse(state.blueprint) : undefined;
-    if (world?.success) s.world = world.data;
+    // the level is this runtime's setting, not something an earlier process gets to put back
+    if (world?.success) s.world = { ...world.data, autonomy: { level: this.autonomyLevel } };
     if (blueprint?.success) {
       s.blueprint = blueprint.data;
       // the undo stack described the OLD blueprint — inverses would target ids that may not exist
@@ -342,8 +353,14 @@ export class RuntimeCore {
     if (memory.patterns?.length) m.patterns.load(memory.patterns);
   }
 
-  /** Public entry: serialize ingests per session so concurrent events cannot interleave. */
-  ingest(event: MatterEvent, attention: AttentionState = { typing: false }): Promise<IngestResult> {
+  /**
+   * Public entry: serialize ingests per session so concurrent events cannot interleave.
+   *
+   * A body that knows where its own cursor is passes `attention`. A host that does not is judged
+   * by what the belief was told through `user.focus_changed`; assuming nobody is typing instead
+   * switched focus protection off everywhere but in the browser.
+   */
+  ingest(event: MatterEvent, attention?: AttentionState): Promise<IngestResult> {
     const s = this.session(event.sessionId);
     const run = s.queue.then(() => this.runIngest(event, attention));
     // keep the chain alive even if a run rejects, so later ingests still serialize
@@ -351,7 +368,7 @@ export class RuntimeCore {
     return run;
   }
 
-  private async runIngest(event: MatterEvent, attention: AttentionState): Promise<IngestResult> {
+  private async runIngest(event: MatterEvent, attention?: AttentionState): Promise<IngestResult> {
     const s = this.session(event.sessionId);
     const audit: AuditRecord[] = [];
 
@@ -390,12 +407,17 @@ export class RuntimeCore {
     }
 
     // Deliberation → structured decision
-    const { decision, route, providerId, usedFallback } = await this.deps.decisionEngine.evaluate({
+    const { decision: decided, route, providerId, usedFallback } = await this.deps.decisionEngine.evaluate({
       event,
       worldState: s.world,
       significance,
     });
+    const { decision, unregistered } = withoutUnregistered(decided, (id) => this.deps.registry.has(id));
     audit.push(this.record(event.sessionId, "decision", { id: decision.id, reasonSummary: decision.reasonSummary, providerId, usedFallback }));
+    // By name only: the input a model wrote for something that does not exist is not worth keeping.
+    if (unregistered.length > 0) {
+      audit.push(this.record(event.sessionId, "capability_unregistered", { decisionId: decision.id, capabilityIds: unregistered }));
+    }
 
     // Permission → capability execution (only authorized, read-only in MVP)
     const items = decision.capabilityPlan.capabilities.map((c) => ({
@@ -473,7 +495,7 @@ export class RuntimeCore {
       audit.push(this.record(event.sessionId, "morph_suppressed", { intent, variant: decision.uiPlan?.variant, dismissals, reason: "learned_preference" }));
     }
 
-    let desired = learnedSuppress ? null : planMorph(s.blueprint, intent, decision.id, decision.uiPlan?.variant, recurrence);
+    let desired = learnedSuppress ? null : planMorph(s.blueprint, intent, decision.id, decision.uiPlan?.variant, recurrence, s.world.activeProblems);
     // Feedback into the body: capability outputs resolve declared data bindings (spec §5),
     // so the morphed workspace shows LIVE diagnostics, not placeholder content.
     if (desired) {
@@ -482,7 +504,17 @@ export class RuntimeCore {
     }
     let patternSuggestions: PatternCandidate[] = [];
 
-    if (desired) {
+    if (desired && !canReshape(this.autonomyLevel)) {
+      morph.guardReasonCodes.push("autonomy_below_adaptive");
+      morph.dropped = desired.operations.map((op) => `${op.op}:autonomy_below_adaptive`);
+      audit.push(
+        this.record(event.sessionId, "morph_blocked", {
+          intent,
+          reasonCodes: ["autonomy_below_adaptive"],
+          autonomyLevel: this.autonomyLevel,
+        }),
+      );
+    } else if (desired) {
       const deEscalation = intent === "restore_normal";
       // De-escalations (reducing the UI back to normal) are not rate-limited — neither by the
       // major-change dwell time nor by the cooldown — since they reduce, not add, complexity.
@@ -492,7 +524,7 @@ export class RuntimeCore {
       const guard = guardPatch({
         currentUI: s.blueprint,
         desiredPatch: desired,
-        attention,
+        attention: attention ?? s.world.attention,
         confidence: decision.uiPlan?.confidence ?? significance.score,
         severity: event.severity,
         now: this.deps.clock.ms(),
