@@ -184,7 +184,7 @@ const prompted = (asking) => asking.catch((error) => {
 /** Has this device unlocked for exactly this value, which is what the server checks the answer against. */
 async function unlocked(challenge) {
   const held = JSON.parse(localStorage.getItem(LOCK) || "null");
-  if (!held && !$("lock").hidden) throw new Error("먼저 위에서 이 기기의 화면 잠금을 등록하세요.");
+  if (!held && !$("lock").hidden) throw new Error("먼저 바로 아래에서 이 기기의 화면 잠금을 등록하세요.");
   if (!held) throw new Error("이 기기에는 등록된 화면 잠금이 없습니다. 새 등록 주소를 만들어 이 기기를 다시 추가하세요.");
   const { response } = await prompted(navigator.credentials.get({ publicKey: { challenge: bytesOf(challenge), rpId: held.rpId,
     allowCredentials: [{ type: "public-key", id: unpacked(held.id), transports: ["internal"] }], userVerification: "required", timeout: 60000 } }));
