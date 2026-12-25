@@ -200,9 +200,13 @@ export type PageField = { type?: unknown; autocomplete?: unknown; name?: unknown
  * A box matching this is left out of the payload entirely — not its value, which this sensor
  * never reads at all, but its label too. Over-matching costs one label; under-matching sends the
  * name of a box somebody is about to type a card number into, and the two are not comparable.
+ *
+ * A page joins these words its own way: "카드 번호", `cardNo`, `card_no`, `card_cvc`. So the
+ * spacing is optional, and `\b` is not relied on where a name can go on, because an underscore
+ * and the next word of a camel-cased name are both word characters to it.
  */
 const SECRET_FIELD =
-  /password|passwd|비밀번호|암호|card.?number|cardnumber|credit.?card|\bcard\b|\bcvc\b|\bcvv\b|security.code|카드번호|유효기간|보안코드/i;
+  /password|passwd|비밀\s*번호|암호|(?<!dis)card[\W_]*(?:no|num)|credit.?card|\bcard\b|cvc|cvv|security.code|카드\s*번호|유효\s*기간|보안\s*코드/i;
 
 /** Is this a box whose very existence this sensor keeps to itself? */
 export function isSecretField(field: PageField): boolean {
