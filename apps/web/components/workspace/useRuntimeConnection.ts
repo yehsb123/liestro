@@ -104,6 +104,8 @@ export function useRuntimeConnection(body: ConnectionBody) {
         setConnected(false);
         setMode("local");
         setBlueprint(core.current.getBlueprint(SESSION));
+        // the core still holds these questions, and nothing else would ever show them again
+        setApprovals(core.current.approvalsFor(SESSION).filter((a) => a.status === "pending"));
         pushLog("switched to local runtime", "note");
       }
     } finally {

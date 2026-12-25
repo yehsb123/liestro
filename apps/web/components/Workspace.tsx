@@ -63,6 +63,8 @@ export function Workspace() {
   const [learned, setLearned] = useState<Learned | null>(null);
   const [restored, setRestored] = useState(false);
   const reconcileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** A local morph was still held when the server took the screen. */
+  const owedCatchUp = useRef(false);
   const importedPrefs = useRef<{ preferences?: { key: string; weight: number }[]; patterns?: { key: string; count: number; firstSeen: string; lastSeen: string; suggested: boolean }[] } | null>(null);
   const [events, setEvents] = useState<MatterEvent[]>([]);
   const [morphs, setMorphs] = useState<MorphStep[]>([]);
@@ -93,15 +95,32 @@ export function Workspace() {
     setLog((l) => [{ id: `${Date.now()}-${Math.random()}`, text: displayText(text), kind }, ...l].slice(0, 40));
   }, []);
 
+  const { mode, connected, client, otherSessions, toggleMode } = useRuntimeConnection({
+    core,
+    pushLog,
+    addApprovals,
+    setApprovals,
+    setBlueprint,
+    setCanUndo,
+    setPresence,
+    setDebug,
+    setPatternSugs,
+    setLearned,
+  });
+
   const applyResult = useCallback(
     (res: IngestResult) => {
+      // the strip mirrors the local undo stack, so it is kept even while the server has the screen
+      if (res.morph.applied) {
+        setMorphs((m) => [...m, { id: res.morph.patch?.patchId ?? `m${m.length + 1}`, intent: res.decision?.uiPlan?.intent ?? "morph", at: new Date().toLocaleTimeString() }]);
+      }
+      // The local loop can finish after the person switched to the server. Its core keeps what it
+      // decided and the screen reads it back on return; drawing it now would cover the server's body.
+      if (client.current) return;
       setBlueprint(res.blueprint);
       setPresence(res.presence as Presence);
       setCanUndo(core.current.canUndo(SESSION));
       setCanRedo(core.current.canRedo(SESSION));
-      if (res.morph.applied) {
-        setMorphs((m) => [...m, { id: res.morph.patch?.patchId ?? `m${m.length + 1}`, intent: res.decision?.uiPlan?.intent ?? "morph", at: new Date().toLocaleTimeString() }]);
-      }
       addApprovals(res.pendingApprovals);
       if (res.patternSuggestions.length) {
         setPatternSugs((p) => mergeSuggestions(p, res.patternSuggestions));
@@ -156,28 +175,15 @@ export function Workspace() {
         })(),
       }));
     },
-    [addApprovals],
+    [addApprovals, client],
   );
-
-  const { mode, connected, client, otherSessions, toggleMode } = useRuntimeConnection({
-    core,
-    pushLog,
-    addApprovals,
-    setApprovals,
-    setBlueprint,
-    setCanUndo,
-    setPresence,
-    setDebug,
-    setPatternSugs,
-    setLearned,
-  });
 
   const ingest = useCallback(
     async (event: MatterEvent) => {
       await waitForRestore();
       const quiet = event.severity === "debug"; // behavior sensing — shape only, no log spam
       if (!quiet) pushLog(`${event.type} · ${event.severity}`, "event");
-      setPresence("evaluating");
+      if (!client.current) setPresence("evaluating");
       setEvents((e) => {
         const next = [...e, event];
         try { localStorage.setItem(EVENTS_KEY, JSON.stringify(next.slice(-500))); } catch {} // bounded log
@@ -185,6 +191,10 @@ export function Workspace() {
       });
       const res = await core.current.ingest(event, attention);
       applyResult(res);
+      if (client.current) {
+        if (res.deliberated && !res.morph.applied && res.morph.guardReasonCodes.length) owedCatchUp.current = true;
+        return;
+      }
       if (!res.deliberated) { if (!quiet) pushLog(`no morph — ${event.type} not significant`, "note"); }
       else if (res.morph.applied) pushLog(`UI morphed → ${res.morph.patch?.patchId ?? "patch"} (${res.capabilityRuns.length} capabilities ran)`, "morph");
       else pushLog(`morph blocked — ${res.morph.guardReasonCodes.join(", ") || "no change"}`, "blocked");
@@ -206,13 +216,32 @@ export function Workspace() {
       }
       if (res.presence === "acting") setTimeout(() => setPresence("observing"), 600);
     },
-    [attention, applyResult, pushLog],
+    [attention, applyResult, pushLog, client],
   );
 
   const ingestRef = useRef(ingest);
   ingestRef.current = ingest;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+
+  // A hold belongs to the runtime that made it. Leaving the local one takes its timer and its
+  // notice along; coming back tries the held morph again, since nothing else would.
+  useEffect(() => {
+    if (mode === "connected") {
+      if (reconcileTimer.current || heldRef.current) owedCatchUp.current = true;
+      if (reconcileTimer.current) clearTimeout(reconcileTimer.current);
+      reconcileTimer.current = null;
+      setHeld(null);
+      setPresence((p) => (p === "evaluating" ? "observing" : p)); // the local verdict will not be drawn
+    } else if (owedCatchUp.current) {
+      owedCatchUp.current = false;
+      setHeld(null);
+      reconcileTimer.current = setTimeout(() => {
+        reconcileTimer.current = null;
+        void ingestRef.current({ id: `reconcile${Date.now()}`, sessionId: SESSION, timestamp: nowIso(), source: "system", type: "runtime.reconcile", severity: "debug", payload: { reason: "back_to_local" } });
+      }, 400);
+    }
+  }, [mode]);
 
   const emitSim = (spec: SimSpec) => {
     if (mode === "connected" && client.current) {
