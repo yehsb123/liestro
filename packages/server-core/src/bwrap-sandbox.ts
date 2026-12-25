@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID, type KeyObject } from "node:crypto";
-import { chmod, chown, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, chown, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { promisify } from "node:util";
@@ -71,6 +71,9 @@ const WorkerRecord = z
   })
   .strict();
 type WorkerRecord = z.infer<typeof WorkerRecord>;
+
+/** A record that is there and says nothing. A disk that cannot be read is another matter. */
+class UnreadableRecord extends Error {}
 
 type Ended = { code: number | null; stdout: string; stderr: string };
 type StartedWorker = {
@@ -156,16 +159,36 @@ export class BwrapSandboxHost implements SandboxHost {
     return observeWorker(pid, spec, (volume) => this.directoryOf(volume));
   }
 
-  /** The workers this installation started and nobody has removed, running or not. */
+  /**
+   * The workers this installation started and nobody has removed, running or not. One whose record
+   * cannot be read is left out, or it would keep all others from being cleared away. See `unreadable`.
+   */
   async list(): Promise<WorkerContainer[]> {
+    return (await this.records()).found;
+  }
+
+  /**
+   * The workers `list` leaves out. `remove` still refuses them, so the reconciler does not settle a
+   * claim of one, and what it held is not handed to another worker.
+   */
+  async unreadable(): Promise<string[]> {
+    return (await this.records()).unreadable;
+  }
+
+  private async records(): Promise<{ found: WorkerContainer[]; unreadable: string[] }> {
     const found: WorkerContainer[] = [];
+    const unreadable: string[] = [];
     for (const name of await readdir(this.recordsDir).catch(noneIfMissing)) {
       const workerId = name.replace(/\.json$/, "");
       if (!WORKER_ID.test(workerId) || name === workerId) continue; // one that is being written
-      const record = await this.recordOf(workerId);
+      const record = await this.recordOf(workerId).catch((error: unknown) => {
+        if (!(error instanceof UnreadableRecord)) throw error;
+        unreadable.push(workerId);
+        return undefined;
+      });
       if (record?.installationId === this.deps.installationId) found.push({ workerId, createdAt: record.createdAt });
     }
-    return found;
+    return { found, unreadable };
   }
 
   /**
@@ -323,7 +346,13 @@ export class BwrapSandboxHost implements SandboxHost {
     const { installationId } = this.deps;
     const record: WorkerRecord = { workerId, installationId, createdAt: Date.now(), ...(await thisMachine()), processes };
     const path = this.recordPath(workerId);
-    await writeFile(`${path}.new`, JSON.stringify(record), { mode: 0o600 });
+    const file = await open(`${path}.new`, "w", 0o600);
+    try {
+      await file.writeFile(JSON.stringify(record));
+      await file.sync(); // or a power cut may leave the new name on an empty file
+    } finally {
+      await file.close();
+    }
     await rename(`${path}.new`, path);
   }
 
@@ -335,7 +364,14 @@ export class BwrapSandboxHost implements SandboxHost {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
-    return WorkerRecord.parse(JSON.parse(text));
+    try {
+      return WorkerRecord.parse(JSON.parse(text));
+    } catch {
+      throw new UnreadableRecord(
+        `the record ${this.recordPath(workerId)} cannot be read, so nobody can say whether its worker is gone. ` +
+          "Delete it once the machine has been restarted, because no worker outlives that",
+      );
+    }
   }
 
   private async end(record: WorkerRecord): Promise<void> {

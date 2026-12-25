@@ -112,10 +112,14 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
   const outside = deps.connectors?.sandbox === undefined || deps.connectors.sandbox === sandbox ? deps.connectors : undefined;
   if (deps.connectors && !outside) say(`calls to services outside are refused: they need ${deps.connectors.sandbox}`);
 
+  const named = new Set<string>();
   const cleanUp = async (): Promise<string[]> => {
     const { failures, unknown, orphans } = await reconcile({ sessions, ledger, clock, containers: host, system: await deps.system() });
     if (unknown.length > 0) say(`tasks with an unknown outcome: ${unknown.join(", ")}`);
     if (orphans.length > 0) say(`forgotten workers removed: ${orphans.join(", ")}`);
+    const unreadable = ((await host.unreadable?.()) ?? []).filter((workerId) => !named.has(workerId));
+    if (unreadable.length > 0) say(`workers that cannot be cleared away, their records cannot be read: ${unreadable.join(", ")}`);
+    for (const workerId of unreadable) named.add(workerId);
     return failures;
   };
   const failures = await cleanUp();

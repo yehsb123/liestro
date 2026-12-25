@@ -124,6 +124,14 @@ describe("starting a server", () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(list).toHaveBeenCalledTimes(calls);
   });
+
+  it("starts although the record of a worker cannot be read, and says so once", async () => {
+    const { deps, list, said } = setup();
+    const candidates = deps.candidates.map((c) => ({ ...c, host: { ...c.host, unreadable: async () => ["b-broken"] } }));
+    server = await startServer({ ...deps, candidates, reconcileEveryMs: 5 });
+    await until("it cleaned up a few times", async () => list.mock.calls.length > 3);
+    expect(said.filter((line) => line.includes("b-broken"))).toHaveLength(1);
+  });
 });
 
 describe("a running server", () => {
