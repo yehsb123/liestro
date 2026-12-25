@@ -360,6 +360,7 @@ The runtime holds a shape-level record of what you did, so by default it only ta
 |---|---|---|
 | `DM_HOST` | `127.0.0.1` | bind address — set `0.0.0.0` only to expose it on your LAN |
 | `DM_ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | browser origins allowed to read/write; `chrome-extension://` origins are always allowed; any other page gets no CORS grant and a 403 |
+| `DM_ALLOWED_HOSTS` | *(empty)* | more names the runtime may be reached under, comma-separated, such as `192.168.1.20`; loopback and the hosts of `DM_ALLOWED_ORIGINS` always are; a request to any other name gets a 403 |
 | `DM_INGEST_TOKEN` | *(empty)* | optional shared secret — when set, every read and write needs `x-particle-token` (WS: `?token=`); the extension takes it in its options page, the agent from the same env var |
 
 The token guards HTTP. With `DM_EVENT_BUS=kafka` the topic is a second way into the same loop and

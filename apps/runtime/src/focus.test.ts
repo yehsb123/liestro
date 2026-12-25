@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { SessionRuntime } from "./runtime";
 
 /** The server passes no attention of its own, so what a sensor reported is all the guard has. */
@@ -14,5 +14,9 @@ describe("typing reported to the server", () => {
 
     expect(result.morph.guardReasonCodes).toContain("protects_focus");
     expect(JSON.stringify(rt.getUI("f"))).toContain("Runtime incident");
+
+    // and the change that was held for it comes once the cursor has left
+    await send("f2", "user", "user.focus_changed", "debug", { typing: false });
+    await vi.waitFor(() => expect(JSON.stringify(rt.getUI("f"))).not.toContain("Runtime incident"), { timeout: 3_000 });
   });
 });

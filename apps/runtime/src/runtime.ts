@@ -216,6 +216,10 @@ export class SessionRuntime {
     // cancel only once the body actually caught up; re-arm when a new hold reports a time.
     if (result.morph.applied) this.cancelReconcile(event.sessionId);
     else if (result.retryAfterMs !== undefined) this.scheduleReconcile(event.sessionId, result.retryAfterMs);
+    // A hold for somebody's typing has no time to wait for. It ends when they leave the box.
+    if (result.morph.applied) this.heldForFocus.delete(event.sessionId);
+    else if (result.morph.guardReasonCodes.includes("protects_focus")) this.heldForFocus.add(event.sessionId);
+    if (!result.worldState.attention.typing && this.heldForFocus.delete(event.sessionId)) this.scheduleReconcile(event.sessionId, 400);
     if (result.learned) this.emit({ kind: "learned", sessionId: event.sessionId, learned: result.learned });
     // suggestions must reach a WS-attached body too — otherwise a headless emitter's threshold
     // crossing marks them `suggested` (offered once, ever) without any human having seen them
@@ -358,6 +362,7 @@ export class SessionRuntime {
    * One pending tick per session; it is an ordinary event, so the log and replay see it too.
    */
   private reconcileTimers = new Map<string, NodeJS.Timeout>();
+  private heldForFocus = new Set<string>();
   private cancelReconcile(sessionId: string): void {
     const prev = this.reconcileTimers.get(sessionId);
     if (prev) clearTimeout(prev);

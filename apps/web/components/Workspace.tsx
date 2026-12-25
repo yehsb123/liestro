@@ -243,6 +243,19 @@ export function Workspace() {
     }
   }, [mode]);
 
+  // The server protects the panel somebody is typing in and cannot see the cursor. It is told again
+  // when a socket comes up, because a tab that closed while typing never said that it stopped.
+  const focusReports = useRef(Promise.resolve());
+  useEffect(() => {
+    const c = client.current;
+    if (mode !== "connected" || !connected || !c) return;
+    const { typing, focusedComponentId } = attention;
+    focusReports.current = focusReports.current // one after the other, or an old one could arrive last
+      .then(() => c.emit({ id: `f${++counter.current}-${Date.now()}`, sessionId: SESSION, timestamp: nowIso(), source: "user", type: "user.focus_changed", severity: "debug", payload: { componentId: focusedComponentId, typing } }))
+      .then(() => undefined, (err) => pushLog(`focus not reported — ${whyNot(err)}`, "blocked"));
+    if (!typing) setHeld((h) => (h?.codes.includes("protects_focus") ? null : h)); // the server tries that one again
+  }, [mode, connected, attention, client, pushLog]);
+
   const emitSim = (spec: SimSpec) => {
     if (mode === "connected" && client.current) {
       pushLog(`${spec.type} · ${spec.severity} → server`, "event");
@@ -406,7 +419,7 @@ export function Workspace() {
   const replayVerify = useCallback(async () => {
     if (events.length === 0) return setReplayResult("none");
     // event-sourced clock + the preferences that were in force when this session was restored
-    const { core: fresh } = await replay(events, undefined, { memory: importedPrefs.current });
+    const { core: fresh } = await replay(events, undefined, { memory: importedPrefs.current, autonomyLevel: core.current.getAutonomyLevel() });
     const same = JSON.stringify(fresh.getBlueprint(SESSION).root) === JSON.stringify(core.current.getBlueprint(SESSION).root);
     setReplayResult(same ? "identical" : "differs");
     pushLog(same ? "replay ✓ deterministic" : "replay differs (undo/approval not events)", same ? "morph" : "note");

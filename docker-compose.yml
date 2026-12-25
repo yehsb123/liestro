@@ -27,6 +27,7 @@ services:
       # percent-encoding it for the one makes it a wrong password for the other.
       DATABASE_URL: postgres://dm:${DM_PG_PASSWORD:-dm}@postgres:5432/digital_matter
       DM_ALLOWED_ORIGINS: ${DM_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      DM_ALLOWED_HOSTS: ${DM_ALLOWED_HOSTS:-}
       DM_INGEST_TOKEN: ${DM_INGEST_TOKEN:-}
       DM_LOG_LEVEL: ${DM_LOG_LEVEL:-info}
       # Without a key the deterministic provider answers.
