@@ -235,3 +235,53 @@ describe("RuntimeClient — an answer the runtime refused", () => {
     await expect(c().approve("appr-1")).rejects.toThrow(/approvals\/appr-1\/approve/);
   });
 });
+
+/**
+ * Five tries in twenty-five seconds is shorter than a runtime takes to be rebuilt. After them the
+ * body stayed on screen, still saying "server", with nothing that would ever bring it back.
+ */
+describe("RuntimeClient — a runtime that is away for longer than the quick tries", () => {
+  it("goes on trying at a bounded interval, and goes back to quick tries once it was reached", () => {
+    vi.useFakeTimers();
+    const status: boolean[] = [];
+    const client = new RuntimeClient("s1", "http://rt.test:8787");
+    client.connect(() => {}, (o) => status.push(o));
+    const last = () => FakeSocket.instances.at(-1)!;
+    for (let i = 0; i < 20; i++) {
+      const before = FakeSocket.instances.length;
+      last().onclose?.();
+      vi.advanceTimersByTime(120_000);
+      expect(FakeSocket.instances, `try ${i + 1}`).toHaveLength(before + 1);
+    }
+    last().onopen?.();
+    expect(status.at(-1)).toBe(true);
+    const reached = FakeSocket.instances.length;
+    last().onclose?.();
+    vi.advanceTimersByTime(1_000);
+    expect(FakeSocket.instances).toHaveLength(reached + 1);
+  });
+
+  it("stops for good when the body disconnects during the slow tries", () => {
+    vi.useFakeTimers();
+    const client = new RuntimeClient("s1", "http://rt.test:8787");
+    client.connect(() => {}, () => {});
+    for (let i = 0; i < 6; i++) {
+      FakeSocket.instances.at(-1)!.onclose?.();
+      if (i < 5) vi.advanceTimersByTime(120_000);
+    }
+    const tried = FakeSocket.instances.length;
+    client.disconnect();
+    vi.advanceTimersByTime(600_000);
+    expect(FakeSocket.instances).toHaveLength(tried);
+  });
+});
+
+describe("RuntimeClient — the questions still open on the runtime", () => {
+  it("reads them from the session, and keeps only the ones still waiting", async () => {
+    const asked = { id: "appr-1", sessionId: "s1", capabilityId: "svc.restart", risk: "external_effect", reason: "r", createdAt: "2026-09-04T00:00:00Z", status: "pending" };
+    stubFetch({ approvals: [asked, { ...asked, id: "appr-2", status: "approved" }, { id: "appr-3" }] });
+    const open = await new RuntimeClient("s1", "http://rt.test:8787").approvals();
+    expect(calls.map((x) => x.url)).toEqual(["http://rt.test:8787/api/sessions/s1/approvals"]);
+    expect(open.map((a) => a.id)).toEqual(["appr-1"]);
+  });
+});

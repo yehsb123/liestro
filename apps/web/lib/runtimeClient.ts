@@ -282,6 +282,9 @@ export function parseSimResponse(data: unknown): SimResponse | null {
   return out;
 }
 
+const QUICK_TRIES = 5;
+const SLOW_RETRY_MS = 65_000;
+
 export class RuntimeClient {
   private ws?: WebSocket;
   private manualClose = false;
@@ -337,8 +340,10 @@ export class RuntimeClient {
   }
 
   private scheduleReconnect(): void {
-    if (this.manualClose || this.attempts >= 5) return;
-    const delay = Math.min(1000 * 2 ** this.attempts, 10_000); // 1s,2s,4s,8s,10s
+    if (this.manualClose) return;
+    // 1s,2s,4s,8s,10s for a blip, then about once a minute for as long as the page is open: a
+    // runtime being rebuilt or a laptop asleep is away for longer than the quick tries last.
+    const delay = this.attempts < QUICK_TRIES ? Math.min(1000 * 2 ** this.attempts, 10_000) : SLOW_RETRY_MS;
     this.attempts++;
     setTimeout(() => {
       if (!this.manualClose) this.open();
@@ -410,6 +415,15 @@ export class RuntimeClient {
     const path = "/api/sessions";
     const res = await answered(await fetch(`${this.httpBase}${path}`, { headers: auth() }), path);
     return parseSessions(await res.json().catch(() => null));
+  }
+
+  /** The questions still waiting for an answer in this session. */
+  async approvals(): Promise<ApprovalRequest[]> {
+    const path = `/api/sessions/${segment(this.sessionId)}/approvals`;
+    const res = await answered(await fetch(`${this.httpBase}${path}`, { headers: auth() }), path);
+    const body: unknown = await res.json().catch(() => null);
+    // the runtime keeps the decided ones in the same list
+    return parseApprovals(isRecord(body) ? body.approvals : null).filter((a) => a.status === "pending");
   }
 
   async getUI(): Promise<UIBlueprint | null> {
