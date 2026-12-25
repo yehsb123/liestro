@@ -148,12 +148,20 @@ async function run(action) {
   try { await action(); } catch (error) { say(error.message); }
 }
 async function request(method, path, body, signal) {
-  const headers = { authorization: "Bearer " + (localStorage.getItem(KEY) || "") };
+  const credential = localStorage.getItem(KEY);
+  const headers = { authorization: "Bearer " + (credential || "") };
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
   if (res.ok) return res;
+  // unless this browser was paired again while the answer was on its way
+  if (res.status === 401 && credential === localStorage.getItem(KEY)) askToJoin();
   const { code } = await res.json().catch(() => ({ code: "" }));
   throw new Error(WHY[code] || "요청을 처리하지 못했습니다. (" + (code || res.status) + ")");
+}
+/** Without a good credential nothing else on the page works, and a new code is the only way back in. */
+function askToJoin() {
+  $("join").hidden = false;
+  $("app").hidden = $("lock").hidden = true;
 }
 const api = async (method, path, body) => (await request(method, path, body)).json();
 const here = (rest) => "/v1/sessions/" + encodeURIComponent(current) + (rest || "");
@@ -419,17 +427,19 @@ run(async () => {
   }
   if (!localStorage.getItem(KEY)) {
     // an app on the home screen has a storage of its own and is not opened by an address
-    $("join").hidden = false;
+    askToJoin();
     return say("등록된 기기가 아닙니다. 서버나 다른 기기에서 만든 등록 주소를 넣으세요.");
   }
   await start();
 });
 
+/** Also run when a page that was open is paired again, and then these two are still going. */
+let renewing, following;
 async function start() {
   await renew();
-  setInterval(() => run(renew), 6 * 60 * 60 * 1000);
+  renewing ??= setInterval(() => run(renew), 6 * 60 * 60 * 1000);
   await refresh();
-  follow();
+  following ??= follow();
   await preparePush();
 }
 `;
