@@ -19,6 +19,8 @@ import {
   withNotices,
   WebPush,
   type ApiDeps,
+  type DeviceRecord,
+  type DeviceView,
   type PushSubscriptionRecord,
   type Schedule,
   type SessionView,
@@ -38,7 +40,7 @@ afterEach(async () => {
   }
 });
 
-async function setup(confirmPresence?: () => Promise<boolean>, more: Partial<ApiDeps> = {}) {
+async function setup(confirmPresence: ApiDeps["confirmPresence"] = async () => true, more: Partial<ApiDeps> = {}) {
   const world = createWorld({ stateDir: "/nonexistent", installationId: "test" });
   const newKey = () => createSecretKey(randomBytes(32));
   const keys = { user: newKey(), agent: newKey(), system: newKey(), worker: newKey() };
@@ -49,6 +51,7 @@ async function setup(confirmPresence?: () => Promise<boolean>, more: Partial<Api
   const pairings = createPairings({ keys, clock });
   const vaultKey = newKey();
   const schedules = new Map<string, Schedule>();
+  const devices = new Map<string, DeviceRecord>();
   const kicked: string[] = [];
   const said: string[] = [];
 
@@ -71,6 +74,12 @@ async function setup(confirmPresence?: () => Promise<boolean>, more: Partial<Api
     }),
     sharing: new DesktopSharing({ store: sessions, system, clock }),
     pairings,
+    devices: {
+      put: async (key, record) => void devices.set(key, record),
+      get: async (key) => devices.get(key),
+      list: async () => [...devices.values()],
+      delete: async (key) => devices.delete(key),
+    },
     notices,
     readOutput: async () => undefined,
     spaceUrl: ({ name }) => `http://spaces.test/${name}`,
@@ -106,7 +115,12 @@ async function setup(confirmPresence?: () => Promise<boolean>, more: Partial<Api
   };
   const owner = as(encodeCredential(pairings.renew("owner", "phone")));
   const stranger = as(encodeCredential(pairings.renew("stranger", "phone-2")));
-  return { base, keys, clock, as, owner, stranger, pairings, kicked, said };
+  /** A code for one more device, the way the page asks for it. */
+  const offer = async (by = owner) => {
+    const { body } = await by.ask("POST", "/v1/devices/challenge");
+    return by.ask("POST", "/v1/devices", { challenge: body.challenge });
+  };
+  return { base, keys, clock, as, owner, stranger, pairings, kicked, said, offer, store: world.store };
 }
 
 const DELETE = { action: { kind: "file.delete", path: "a.txt" }, reasonSummary: "The file is not needed." };
@@ -123,12 +137,12 @@ describe("the way in over HTTP", () => {
   });
 
   it("makes a phone a device once for each code, until it is withdrawn", async () => {
-    const { as, owner } = await setup();
-    const { body: offer } = await owner.ask("POST", "/v1/devices", {});
+    const { as, owner, offer } = await setup();
+    const { code } = (await offer()).body;
     const nobody = as(undefined);
-    const paired = await nobody.ask("POST", "/v1/pair", { code: offer.code });
+    const paired = await nobody.ask("POST", "/v1/pair", { code });
     expect(paired.status).toBe(201);
-    expect((await nobody.ask("POST", "/v1/pair", { code: offer.code })).status).toBe(403);
+    expect((await nobody.ask("POST", "/v1/pair", { code })).status).toBe(403);
 
     const phone = as(paired.body.credential);
     expect((await phone.ask("GET", "/v1/sessions")).status).toBe(200);
@@ -145,7 +159,7 @@ describe("the way in over HTTP", () => {
     expect(view.approvals).toMatchObject([{ taskId: "t", risk: "destructive", reasonSummary: DELETE.reasonSummary }]);
     expect(view.tasks).toMatchObject([{ id: "t", status: "awaiting_approval", canCancel: true }]);
 
-    const approved = await owner.ask("POST", "/v1/sessions/s/tasks/t/approve", {});
+    const approved = await owner.ask("POST", "/v1/sessions/s/tasks/t/approve", { digest: view.approvals[0]?.digest });
     expect(approved.body.approvals).toEqual([]);
     expect(approved.body.tasks[0].status).toBe("queued");
     expect(kicked).toContain("s");
@@ -158,6 +172,84 @@ describe("the way in over HTTP", () => {
     await owner.ask("POST", "/v1/sessions/s/tasks", { taskId: "t", ...DELETE });
     expect((await owner.ask("POST", "/v1/sessions/s/tasks/t/approve", {})).status).toBe(403);
     expect((await owner.ask("GET", "/v1/sessions/s")).body.tasks[0].status).toBe("awaiting_approval");
+  });
+
+  it("approves nothing and adds no device when nobody can check the person", async () => {
+    const { owner, offer, store } = await setup(undefined, { confirmPresence: undefined });
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const { body } = await owner.ask("POST", "/v1/sessions/s/tasks", { taskId: "t", ...DELETE });
+    const refused = { status: 403, body: { code: "presence_required" } };
+    const { digest } = body.approvals[0];
+    expect(await owner.ask("POST", "/v1/sessions/s/tasks/t/approve", { digest, assertion: "yes" })).toEqual(refused);
+    expect((await owner.ask("GET", "/v1/sessions/s")).body.tasks[0].status).toBe("awaiting_approval");
+    expect((await store.listAudit("s")).at(-1)).toMatchObject({ kind: "command.refused", detail: { code: "presence_required", taskId: "t" } });
+
+    expect(await owner.ask("POST", "/v1/devices/challenge")).toEqual(refused);
+    expect(await offer()).toEqual(refused);
+    // saying no needs nobody's proof
+    expect((await owner.ask("POST", "/v1/sessions/s/tasks/t/reject", {})).body.tasks[0].status).toBe("rejected");
+  });
+
+  it("has the device unlocked for the very question that is open, and takes a yes to no other", async () => {
+    const asked: unknown[] = [];
+    const { owner } = await setup(async (actor, assertion, challenge) => (asked.push([actor.id, assertion, challenge]), assertion === challenge));
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    await owner.ask("POST", "/v1/sessions/s/tasks", { taskId: "t", ...DELETE });
+    const { body } = await owner.ask("POST", "/v1/sessions/s/tasks", { taskId: "u", ...DELETE, action: { kind: "file.delete", path: "b.txt" } });
+    const digestOf = (taskId: string) => (body as SessionView).approvals.find((a) => a.taskId === taskId)!.digest;
+    const approve = (digest: string, assertion: string) => owner.ask("POST", "/v1/sessions/s/tasks/t/approve", { digest, assertion });
+
+    expect(await approve(digestOf("u"), digestOf("u"))).toEqual({ status: 409, body: { code: "approval_mismatch" } });
+    expect(asked).toEqual([]);
+    expect((await approve(digestOf("t"), digestOf("u"))).status).toBe(403);
+    expect((await approve(digestOf("t"), digestOf("t"))).status).toBe(200);
+    expect(asked.at(-1)).toEqual(["owner", digestOf("t"), digestOf("t")]);
+  });
+
+  it("takes a challenge for a new device once, and only from the device it was made for", async () => {
+    const { owner, as, pairings } = await setup();
+    const tablet = as(encodeCredential(pairings.renew("owner", "tablet")));
+    const { challenge } = (await owner.ask("POST", "/v1/devices/challenge")).body;
+    expect((await owner.ask("POST", "/v1/devices", {})).status).toBe(403);
+    expect((await tablet.ask("POST", "/v1/devices", { challenge })).status).toBe(403);
+    expect((await owner.ask("POST", "/v1/devices", { challenge })).status).toBe(201);
+    expect((await owner.ask("POST", "/v1/devices", { challenge })).status).toBe(403);
+  });
+
+  it("lists a person's devices, and one that is cut off leaves no code behind", async () => {
+    const { as, owner, stranger, offer } = await setup();
+    await owner.ask("POST", "/v1/renew");
+    await stranger.ask("POST", "/v1/renew");
+    const nobody = as(undefined);
+    const { body: paired } = await nobody.ask("POST", "/v1/pair", { code: (await offer()).body.code, name: "iPhone" });
+    const phone = as(paired.credential);
+    const listed = (await phone.ask("GET", "/v1/devices")).body as DeviceView[];
+    expect(listed).toHaveLength(2);
+    expect(listed.find((d) => d.current)).toMatchObject({ deviceId: paired.deviceId, name: "iPhone", expired: false });
+    expect(JSON.stringify(listed)).not.toContain(paired.credential);
+
+    // renewing keeps the name
+    await phone.ask("POST", "/v1/renew");
+    expect(((await phone.ask("GET", "/v1/devices")).body as DeviceView[]).find((d) => d.current)?.name).toBe("iPhone");
+
+    const left = (await offer(phone)).body.code;
+    await owner.ask("POST", `/v1/devices/${paired.deviceId}/revoke`);
+    expect((await owner.ask("GET", "/v1/devices")).body).toMatchObject([{ deviceId: "phone", current: true }]);
+    expect((await nobody.ask("POST", "/v1/pair", { code: left })).status).toBe(403);
+  });
+
+  it("keeps a list of hosts for a session, which only its owner sets", async () => {
+    const connections = [{ at: "2026-12-25T00:00:00.000Z", sessionId: "s", via: "proxy" as const, host: "example.com", outcome: "allowed" as const }];
+    const { owner, stranger } = await setup(undefined, { egress: { list: async () => connections } });
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    expect((await owner.ask("GET", "/v1/sessions/s/egress")).body).toEqual({ hosts: [], connections });
+    expect((await owner.ask("POST", "/v1/sessions/s/egress", { hosts: ["Example.com", "*.example.com", "example.com"] })).status).toBe(200);
+    expect((await owner.ask("GET", "/v1/sessions/s/egress")).body.hosts).toEqual(["*.example.com", "example.com"]);
+    for (const bad of ["*", "*.com", "https://example.com", "10.0.0.1", "db.internal", "localhost", "a b.com"]) {
+      expect((await owner.ask("POST", "/v1/sessions/s/egress", { hosts: [bad] })).status, bad).toBe(400);
+    }
+    expect((await stranger.ask("GET", "/v1/sessions/s/egress")).status).toBe(404);
+    expect((await stranger.ask("POST", "/v1/sessions/s/egress", { hosts: [] })).status).toBe(404);
   });
 
   it("answers a stranger the same for a session of somebody else and for none", async () => {

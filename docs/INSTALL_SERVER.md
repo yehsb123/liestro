@@ -59,7 +59,9 @@ sudo journalctl -u liestro -n 20
 
 1. 로그에 나온 주소를 10분 안에 추가할 기기에서 엽니다. 폰에서 열려면 먼저 [`CDN_AND_PROXY.md`](CDN_AND_PROXY.md)
    대로 주소를 정해야 합니다.
-2. 연결이 되면 `LIESTRO_PAIR_OWNER` 를 비우고 다시 시작합니다. 다음 기기는 연결된 기기에서 추가합니다.
+2. 연결이 되면 `LIESTRO_PAIR_OWNER` 를 비우고 다시 시작합니다. 폰 잠금 확인이 아직 없어서 연결된
+   기기에서 다른 기기를 추가할 수 없습니다. 기기를 더 추가할 때도 이 방법을 씁니다. 같은 이유로 승인이 필요한
+   작업은 지금 모두 거절됩니다.
 3. GitHub를 쓰려면 화면에서 용도를 "Gmail, GitHub 연결"로 골라 토큰을 저장합니다. 출처는 GitHub이
    `https://api.github.com`, Gmail이 `https://gmail.googleapis.com` 입니다. Gmail은 로그인 절차가 없어서 직접
    발급한 액세스 토큰만 쓸 수 있고, 이 토큰은 보통 1시간이면 만료됩니다.
@@ -78,7 +80,7 @@ sudo systemctl start liestro
 
 - 세션과 감사 기록, 암호화된 자격증명, 작업 폴더의 파일, 메모리, 작업 결과가 들어갑니다. 파일 전체를
   `LIESTRO_KEY_BACKUP` 으로 암호화합니다.
-- 브라우저 프로필과 예약 작업은 들어가지 않습니다.
+- 브라우저 프로필, 예약 작업, 기기 목록, 연결 기록은 들어가지 않습니다.
 - `/var/lib/liestro/control/deletions` 도 백업과 다른 곳에 복사합니다. 없으면 삭제 기록이 있는 백업은 복원되지
   않습니다.
 - `LIESTRO_KEY_BACKUP` 과 `LIESTRO_KEY_VAULT` 를 이 장비 밖에 보관합니다. 앞의 키가 없으면 백업을 열 수 없고,

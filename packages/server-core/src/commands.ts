@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { AutonomyLevel, Identifier, MAX_REASON_SUMMARY } from "@particle/contracts";
 import { ServerAction } from "./actions";
-import { Actor, type ActorKind } from "./state";
+import { Sha256 } from "./digest";
+import { Actor, AllowedHost, MAX_ALLOWED_HOSTS, type ActorKind } from "./state";
 import { RevocationSubject } from "./subjects";
 
 /** Why nobody saw how a task ended. */
@@ -15,6 +16,8 @@ export const SessionCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session.resume") }).strict(),
   z.object({ type: z.literal("session.stop") }).strict(),
   z.object({ type: z.literal("session.set_autonomy"), level: AutonomyLevel }).strict(),
+  /** everything the session's browser and desktop may reach, in place of the list before */
+  z.object({ type: z.literal("session.set_hosts"), hosts: z.array(AllowedHost).max(MAX_ALLOWED_HOSTS) }).strict(),
   z
     .object({
       type: z.literal("task.submit"),
@@ -38,7 +41,8 @@ export const SessionCommand = z.discriminatedUnion("type", [
   /** `by` is who asked for it; the server itself sends the command, see `revokeAccess` */
   z.object({ type: z.literal("access.revoke"), subject: RevocationSubject, by: Actor }).strict(),
   z.object({ type: z.literal("task.cancel"), taskId: Identifier }).strict(),
-  z.object({ type: z.literal("approval.approve"), taskId: Identifier }).strict(),
+  /** `digest` is that of the question the person saw. The way in over HTTP always sends it. */
+  z.object({ type: z.literal("approval.approve"), taskId: Identifier, digest: Sha256.optional() }).strict(),
   z.object({ type: z.literal("approval.reject"), taskId: Identifier }).strict(),
   z.object({ type: z.literal("approvals.expire") }).strict(),
   /** the owner began or stopped watching the desktop; `input` says whether they could also use it */
@@ -54,6 +58,7 @@ export const COMMAND_ACTORS: Record<SessionCommandType, readonly ActorKind[]> = 
   "session.resume": ["user"],
   "session.stop": ["user", "system"],
   "session.set_autonomy": ["user"],
+  "session.set_hosts": ["user"],
   "task.submit": ["user", "agent"],
   "task.start": ["system"],
   "task.succeed": ["system"],
@@ -87,6 +92,7 @@ export type RefusalCode =
   | "approval_tampered"
   | "approval_used"
   | "approval_policy_changed"
+  | "presence_required"
   | "policy_denied"
   | "outcome_unknown"
   | "unauthenticated"

@@ -6,6 +6,7 @@ import type { BwrapSandboxHost } from "./bwrap-sandbox";
 import { CA_BUNDLE } from "./bwrap-worker";
 import type { ConnectorRequest } from "./connector-calls";
 import { CONNECTOR_TOOL, type ConnectorAnswer, type ConnectorHost, type OpenConnector } from "./connectors";
+import type { EgressLog } from "./egress-policy";
 import { openEgressTunnel, type EgressOptions } from "./egress-proxy";
 import { SandboxUnavailable } from "./sandbox";
 import type { SecretValue } from "./secrets";
@@ -65,7 +66,9 @@ export function readCurlAnswer(printed: string): ConnectorAnswer {
 export class BwrapConnectorHost implements ConnectorHost {
   constructor(
     private readonly host: BwrapSandboxHost,
-    private readonly egress: EgressOptions = {},
+    private readonly options: Omit<EgressOptions, "record"> = {},
+    /** Each connection is written down here before it is made. The server always gives one. */
+    private readonly log?: Pick<EgressLog, "add">,
   ) {}
 
   /** Rejects with the reason when this machine lacks something a call needs. Workers see its /usr. */
@@ -80,7 +83,8 @@ export class BwrapConnectorHost implements ConnectorHost {
   }
 
   async open(sessionId: string): Promise<OpenConnector> {
-    const { host, egress } = this;
+    const { host, options, log } = this;
+    const egress: EgressOptions = { ...options, record: async (attempt) => log?.add(sessionId, "connector", attempt) };
     const { spec, identity, worker, isolation } = await host.openWorker(sessionId, CONNECTOR_TOOL, "connector");
     const { workerId } = identity;
     let tunnel: { close(): Promise<void> } | undefined;

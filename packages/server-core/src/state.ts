@@ -11,6 +11,7 @@ import {
 import { ServerAction, sameAction } from "./actions";
 import { Sha256 } from "./digest";
 import { gateAction } from "./gate";
+import { isPublicHost } from "./policy";
 
 /**
  * Who is behind a command: the person who owns the server, the agent working in it, or the
@@ -31,11 +32,26 @@ export type ActorKind = Actor["kind"];
 export const SessionStatus = z.enum(["provisioning", "ready", "paused", "stopped"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
 
+export const MAX_ALLOWED_HOSTS = 100;
+
+/**
+ * A host a session's browser and desktop may reach: a name, or `*.` and a name for everything below it.
+ * At least two labels have to follow the star. An IP address is not a name.
+ */
+export const AllowedHost = z
+  .string()
+  .max(253)
+  .toLowerCase()
+  .regex(/^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/)
+  .refine((entry) => isPublicHost(entry.replace(/^\*\./, "")), { message: "not a host on the internet" });
+
 export const ServerSession = z.object({
   id: SessionId,
   ownerId: Identifier,
   status: SessionStatus,
   autonomyLevel: AutonomyLevel,
+  /** missing means none; see `sessionAllows` */
+  allowedHosts: z.array(AllowedHost).max(MAX_ALLOWED_HOSTS).optional(),
   createdAt: IsoTimestamp,
   updatedAt: IsoTimestamp,
 });

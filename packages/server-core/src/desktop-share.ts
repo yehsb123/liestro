@@ -6,6 +6,7 @@ import { dispatch, recordRefusal } from "./dispatch";
 import type { CommandContext } from "./engine";
 import type { SessionStore } from "./ports";
 import type { Actor } from "./state";
+import { SurfaceLocks } from "./surface-locks";
 import { within } from "./within";
 
 /** How often it is asked again whether the viewer may still watch. */
@@ -98,9 +99,14 @@ export type ShareResult = { ok: true; sdp: string } | { ok: false; code: Refusal
 
 type Share = { peer: DesktopPeer; deviceId: string | undefined; end: () => Promise<void> };
 
-/** Signalling and leave for watching a desktop. One viewer per session; a new one replaces the last. */
+/**
+ * Signalling and leave for watching a desktop. One viewer per session; a new one replaces the last. A
+ * viewer who may also type has the desktop to themselves: no task uses it until they are gone, and they
+ * do not get it while a task does. Somebody who only watches is in nobody's way.
+ */
 export class DesktopSharing {
   private readonly shares = new Map<string, Share>();
+  private readonly locks: SurfaceLocks;
 
   constructor(
     private readonly deps: {
@@ -109,10 +115,14 @@ export class DesktopSharing {
       screens?: DesktopScreens;
       system: () => Promise<Actor>;
       clock: () => string;
+      /** the one the server runs tasks with, see `ServerDeps` */
+      locks?: SurfaceLocks;
       /** how long a desktop may take to be there, and then to answer */
       connectMs?: number;
     },
-  ) {}
+  ) {
+    this.locks = deps.locks ?? new SurfaceLocks();
+  }
 
   async open(sessionId: string, input: unknown, context: CommandContext): Promise<ShareResult> {
     const { store, screens, clock, connectMs = CONNECT_MS } = this.deps;
@@ -126,10 +136,19 @@ export class DesktopSharing {
     if (!offer.success) return refuse("invalid_command");
     if (!screens) return refuse("sandbox_unavailable");
     await this.close(sessionId);
+    const release = offer.data.input ? this.locks.tryHold(sessionId, "desktop") : undefined;
+    if (offer.data.input && !release) return refuse("resource_busy");
 
     // on the record before the first picture is sent
-    const opened = await dispatch(store, sessionId, { type: "desktop.share", change: "opened", input: offer.data.input }, context);
-    if (!opened.ok) return opened;
+    const opening = dispatch(store, sessionId, { type: "desktop.share", change: "opened", input: offer.data.input }, context);
+    const opened = await opening.catch((error: unknown) => {
+      release?.();
+      throw error;
+    });
+    if (!opened.ok) {
+      release?.();
+      return opened;
+    }
 
     let peer: DesktopPeer | undefined;
     let ended: Promise<void> | undefined;
@@ -139,6 +158,7 @@ export class DesktopSharing {
       clearInterval(recheck);
       if (share && this.shares.get(sessionId) === share) this.shares.delete(sessionId);
       await peer?.close().catch(() => undefined);
+      release?.();
       const actor = await this.deps.system();
       // a session that was stopped has it on the record that everything ended
       await dispatch(store, sessionId, { type: "desktop.share", change: "closed", input: offer.data.input }, { now: clock(), actor });

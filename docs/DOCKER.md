@@ -60,6 +60,9 @@ docker compose --profile server logs server     # 10분 안에 여기 나온 주
 docker compose --profile server up -d           # 연결한 뒤 이름 없이 다시 띄웁니다
 ```
 
+기기를 더 추가할 때도 같은 순서를 씁니다. 폰 잠금 확인이 아직 없어서 연결된 기기에서는 다른 기기를 추가할 수 없고,
+승인이 필요한 작업은 모두 거절됩니다.
+
 키 9개와 설치 번호는 처음 시작할 때 자동으로 만들어 `liestro_keys` 볼륨에 둡니다. 웹 푸시 키는
 `LIESTRO_PUSH_CONTACT` 를 적으면 만듭니다. **키를 잃으면 저장한 자격증명과 개인 백업을 열 수 없습니다.** 처음 띄운 뒤
 이 장비 밖에 복사해 둡니다.

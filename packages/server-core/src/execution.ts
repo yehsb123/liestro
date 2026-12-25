@@ -12,6 +12,7 @@ import { policyVersion } from "./policy";
 import type { RunningTask, SessionStore } from "./ports";
 import { SessionState, type ServerSession } from "./state";
 import { subjectsOf } from "./subjects";
+import { surfaceOf } from "./surface-locks";
 
 /** How long a worker has between being handed a task and acting on it. */
 export const GRANT_TTL_MS = 60 * 1_000;
@@ -70,8 +71,13 @@ const FAULT = {
   stale: "fence_stale",
 } as const;
 
-/** What an action changes, so that two claims on one thing can be told apart from two things. */
+/**
+ * What an action changes, so that two claims on one thing can be told apart from two things. A session
+ * has one browser and one desktop, so everything done with either is one thing, reading included.
+ */
 function resourceKey(sessionId: string, action: ServerAction): string | undefined {
+  const surface = surfaceOf(action.kind);
+  if (surface) return digestOf("liestro.surface.v1", { sessionId, surface });
   if (riskOf(action) === "read") return undefined;
   return digestOf("liestro.resource.v1", { sessionId, resource: resourceOf(action) });
 }

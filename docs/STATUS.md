@@ -2,6 +2,30 @@
 
 Updated at the end of each phase.
 
+## P0: presence, locks and egress per session (2026-12-25): see ADR 0016
+
+**Not verified, so not done.** The design is approved and deployment is on hold. The session that wrote this
+was not allowed to run pnpm. The 351 tests reported to pass before it have not been run again, and neither
+the new ones nor the typecheck have been run at all.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+```
+
+- **The Liestro server now refuses every approval,** because nothing checks a device's lock yet. That needs
+  WebAuthn: registering a key for a device, and a `ConfirmPresence` that verifies an assertion.
+- Written in `@particle/server-core`: `presence.ts`, `devices.ts`, `surface-locks.ts` and `egress-policy.ts`.
+  The phone's page shows devices, the list of hosts and the connections.
+- Changed on purpose: two cases in `http-api.test.ts` approved and paired without any proof, and now give
+  one. The helper in `egress-proxy.test.ts` passes a list and a log, which the proxy now requires.
+- Added: 5 cases in `http-api.test.ts`, 5 in `egress-proxy.test.ts` and 6 in `surface-locks.test.ts`.
+- Not there: what starts a proxy and a network for each session, so the list has no effect on a real
+  browser yet, and there is no real browser either.
+- The checklist in `docs/DESIGN_V2_VIRTUAL_SERVER.md` now has three columns: code, unit test, real run.
+
 ## One-command Docker install (2026-12-25): see ADR 0015
 
 **Not verified, so not done.** The machine this was written on has no Docker and no pnpm, and running the

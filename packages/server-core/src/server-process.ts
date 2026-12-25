@@ -15,6 +15,7 @@ import {
 } from "./sandbox";
 import type { SecretBroker } from "./secrets";
 import type { Actor } from "./state";
+import { SurfaceLocks, surfaceOf } from "./surface-locks";
 
 const DEFAULT_RECONCILE_MS = 60_000;
 /** Together less than the ten seconds a container has between SIGTERM and SIGKILL. */
@@ -40,6 +41,8 @@ export type ServerDeps = {
     sandbox?: SandboxKind;
   };
   secrets?: SecretBroker;
+  /** Give `DesktopSharing` the same one, or a person and an agent use one desktop at once. */
+  locks?: SurfaceLocks;
   /** The server's own identity. Asked for each time, because identities run out. */
   system: () => Promise<Actor>;
   clock: () => string;
@@ -73,7 +76,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * server left behind could not be cleared away. The way in from outside is `createApiHandler`.
  */
 export async function startServer(deps: ServerDeps): Promise<RunningServer> {
-  const { sessions, ledger, tools, browsers, secrets, clock, say } = deps;
+  const { sessions, ledger, tools, browsers, secrets, locks = new SurfaceLocks(), clock, say } = deps;
   const { reconcileEveryMs = DEFAULT_RECONCILE_MS, drainMs = DEFAULT_DRAIN_MS, closeMs = DEFAULT_CLOSE_MS } = deps;
 
   const { kind: sandbox, host, passedOver } = await selectSandbox(deps.preference, deps.candidates);
@@ -111,9 +114,19 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
   const jobs = new Map<Promise<DispatchResult>, Worker[]>();
 
   const carryOut = async (sessionId: string, taskId: string, hold: Hold): Promise<DispatchResult> => {
+    let release: (() => void) | undefined;
     try {
       const run = { clock, actor: await deps.system() };
       const action = (await sessions.load(sessionId))?.tasks.find((t) => t.id === taskId)?.action;
+      const surface = action && surfaceOf(action.kind);
+      if (surface) {
+        release = locks.tryHold(sessionId, surface);
+        // before any worker is opened, so the task stays in the queue
+        if (!release) {
+          const context = { now: clock(), actor: run.actor };
+          return await recordRefusal(sessions, sessionId, "resource_busy", { command: "task.start", taskId }, context);
+        }
+      }
       if (browsers && action && BROWSER_ACTIONS.some((kind) => kind === action.kind)) {
         const held: BrowserHost = { open: (id) => hold(browsers.open(id)) };
         return await runInBrowser(sessions, held, sessionId, taskId, { ...run, authority: host.deps.authority }, secrets);
@@ -138,6 +151,8 @@ export async function startServer(deps: ServerDeps): Promise<RunningServer> {
       return await runInSandbox(sessions, held, tool, sessionId, taskId, run);
     } catch {
       return { ok: false, code: "check_failed" };
+    } finally {
+      release?.(); // the worker has been closed by now
     }
   };
 

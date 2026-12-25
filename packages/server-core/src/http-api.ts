@@ -7,13 +7,18 @@ import { riskOf, type ServerAction } from "./actions";
 import { runAgents, type Planner } from "./agents";
 import { streamChat, type ChatModel } from "./chat-stream";
 import type { RefusalCode } from "./commands";
+import { approvalFor } from "./approval";
 import type { DesktopSharing } from "./desktop-share";
-import { callerFault, dispatch, openSession } from "./dispatch";
+import { DeviceName, deviceKey, devicesOf, noteDevice, type DeviceStore } from "./devices";
+import { Sha256 } from "./digest";
+import { callerFault, dispatch, openSession, recordRefusal } from "./dispatch";
+import type { EgressLog } from "./egress-policy";
 import { isVerifiedOwner, type Authenticated, type SignedIdentity } from "./identity";
 import type { NoticeHub } from "./notifications";
 import { PAIRING_TTL_MS, type Pairings } from "./pairing";
 import { phoneFiles, phonePage } from "./phone-page";
 import type { SessionStore } from "./ports";
+import { PRESENCE_TTL_MS, createPresenceChallenges, type ConfirmPresence } from "./presence";
 import type { RevocationResult } from "./revocation";
 import { createSchedule, type ScheduleStore } from "./schedules";
 import { SecretInfo, SecretValue, type SecretBroker } from "./secrets";
@@ -31,7 +36,11 @@ const SHOWN_FINISHED = 50;
 export type SessionView = {
   session: ServerSession;
   /** cards to answer, the one that lapses first at the top */
-  approvals: { taskId: string; action: ServerAction; target: string; risk: RiskLevel; reasonSummary: string; askedBy: string; expiresAt: string }[];
+  approvals: {
+    taskId: string; action: ServerAction; target: string; risk: RiskLevel; reasonSummary: string; askedBy: string; expiresAt: string;
+    /** names exactly this question. A yes has to send it back, and the person's device has to sign it. */
+    digest: string;
+  }[];
   tasks: {
     id: string; action: ServerAction; risk: RiskLevel; status: TaskStatus; reasonSummary: string; askedBy: string;
     updatedAt: string; hasOutput: boolean; canCancel: boolean; failure?: string; outcomeUnknown?: true;
@@ -49,9 +58,9 @@ export function sessionView(state: SessionState): SessionView {
     approvals: state.approvals
       .filter((a) => a.status === "pending")
       .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt))
-      .flatMap(({ taskId, action, target, risk, expiresAt }) => {
+      .flatMap(({ taskId, action, target, risk, expiresAt, digest }) => {
         const task = state.tasks.find((t) => t.id === taskId);
-        return task ? [{ taskId, action, target, risk, expiresAt, reasonSummary: task.reasonSummary, askedBy: task.submittedBy.id }] : [];
+        return task ? [{ taskId, action, target, risk, expiresAt, digest, reasonSummary: task.reasonSummary, askedBy: task.submittedBy.id }] : [];
       }),
     tasks: [...open, ...finished].map((t) => ({
       id: t.id,
@@ -84,16 +93,16 @@ export type ApiDeps = {
   secrets: SecretBroker;
   sharing: DesktopSharing;
   pairings: Pairings;
+  devices: DeviceStore;
+  /** without it nobody is shown where a session's workers connected to */
+  egress?: Pick<EgressLog, "list">;
   notices: NoticeHub;
   readOutput: (sessionId: string, outputRef: string) => Promise<string | undefined>;
   /** the full address of a Space, on its own origin */
   spaceUrl: (space: { sessionId: string; name: string }, preview: boolean) => string;
   revoke: (subject: unknown, by: Actor) => Promise<RevocationResult>;
-  /**
-   * Whether the person has just unlocked their device, asked before an approval and before a new
-   * device is let in. A WebAuthn assertion is what it is meant for. Without it neither is checked.
-   */
-  confirmPresence?: (actor: Actor, assertion: unknown) => Promise<boolean>;
+  /** Asked before every approval and before a new device is let in. Without it both are refused. */
+  confirmPresence?: ConfirmPresence;
   /** without it a notice reaches an open page only, and the page offers nothing else */
   push?: WebPush;
   /** the relays a viewer of a desktop may use; without it, direct connections only */
@@ -127,6 +136,7 @@ const STATUS: Partial<Record<RefusalCode, number>> = {
   identity_expired: 401,
   identity_revoked: 401,
   actor_not_allowed: 403,
+  presence_required: 403,
   wrong_session: 403,
   session_not_found: 404,
   task_not_found: 404,
@@ -168,7 +178,9 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 const NewSession = z.object({ sessionId: Identifier.optional(), autonomyLevel: AutonomyLevel.optional() }).strict();
 const NewTask = z.object({ taskId: Identifier.optional(), action: z.unknown(), reasonSummary: z.string().optional() }).strict();
 const NewSecret = SecretInfo.omit({ ownerId: true, createdAt: true }).extend({ value: z.string().min(1).max(4_000) }).strict();
-const Presence = z.object({ assertion: z.unknown() }).strict();
+const Approve = z.object({ digest: Sha256.optional(), assertion: z.unknown() }).strict();
+const NewDevice = z.object({ challenge: Sha256.optional(), assertion: z.unknown() }).strict();
+const Pair = z.object({ code: z.string(), name: DeviceName.optional() }).strict();
 
 type Call = {
   actor: Actor;
@@ -191,7 +203,8 @@ type Handler = (call: Call, a: string, b: string) => Promise<Reply | undefined>;
  */
 export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) => void {
   const files = phoneFiles(deps.assetUrl);
-  const { sessions, clock, kick, schedules, secrets, sharing, pairings, notices } = deps;
+  const { sessions, clock, kick, schedules, secrets, sharing, pairings, devices, notices } = deps;
+  const challenges = createPresenceChallenges(clock);
   const contextOf = ({ actor }: Call) => ({ now: clock(), actor });
 
   const owned = async ({ actor }: Call, sessionId: string): Promise<SessionState | undefined> => {
@@ -210,9 +223,27 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     kick(sessionId);
     return ok(sessionView(saved.state));
   };
-  const present = async (call: Call): Promise<boolean> => {
-    const { assertion } = await call.body(Presence);
-    return !deps.confirmPresence || (await deps.confirmPresence(call.actor, assertion));
+  /** Only a plain yes counts, and without anybody to ask there is none. */
+  const present = async (actor: Actor, assertion: unknown, challenge: string): Promise<boolean> =>
+    deps.confirmPresence !== undefined && (await deps.confirmPresence(actor, assertion, challenge)) === true;
+
+  /**
+   * A yes to one question. The digest in the request has to be that of the question that is open, the
+   * device has to have been unlocked for that digest, and the engine compares it once more as it saves.
+   */
+  const approve = async (call: Call, sessionId: string, taskId: string, state: SessionState): Promise<Reply> => {
+    const approval = approvalFor(state, taskId);
+    if (!approval) return refusal(state.tasks.some((t) => t.id === taskId) ? "approval_not_pending" : "task_not_found");
+    const refuse = async (code: RefusalCode): Promise<Reply> => {
+      await recordRefusal(sessions, sessionId, code, { command: "approval.approve", taskId }, contextOf(call));
+      return refusal(code);
+    };
+    const { digest, assertion } = await call.body(Approve);
+    if (approval.status !== "pending") return refuse("approval_not_pending");
+    if (digest === undefined) return refuse("presence_required");
+    if (digest !== approval.digest) return refuse("approval_mismatch");
+    if (!(await present(call.actor, assertion, digest))) return refuse("presence_required");
+    return send(call, sessionId, { type: "approval.approve", taskId, digest });
   };
   const simple = (type: string): Handler => (call, id) => send(call, id, { type });
 
@@ -241,14 +272,23 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const { level } = await call.body(z.object({ level: AutonomyLevel }).strict());
       return send(call, id, { type: "session.set_autonomy", level });
     },
-    "GET /v1/sessions/:a/audit": (call, id) => withOwned(call, id, async () => ok(await sessions.listAudit(id))),
+    /** the hosts the session's browser and desktop may reach, and what its workers tried to reach */
+    "GET /v1/sessions/:a/egress": (call, id) =>
+      withOwned(call, id, async ({ session }) =>
+        ok({ hosts: session.allowedHosts ?? [], connections: (await deps.egress?.list(id)) ?? [] }),
+      ),
+    "POST /v1/sessions/:a/egress": async (call, id) => {
+      const { hosts } = await call.body(z.object({ hosts: z.unknown() }).strict());
+      return send(call, id, { type: "session.set_hosts", hosts });
+    },
+    "GET /v1/sessions/:a/audit":(call, id) => withOwned(call, id, async () => ok(await sessions.listAudit(id))),
 
     "POST /v1/sessions/:a/tasks": async (call, id) => {
       const { taskId = randomUUID(), action, reasonSummary = "The owner asked for this." } = await call.body(NewTask);
       return send(call, id, { type: "task.submit", taskId, action, reasonSummary });
     },
-    "POST /v1/sessions/:a/tasks/:b/approve": async (call, id, taskId) =>
-      (await present(call)) ? send(call, id, { type: "approval.approve", taskId }) : { status: 403, body: { code: "presence_required" } },
+    "POST /v1/sessions/:a/tasks/:b/approve": (call, id, taskId) =>
+      withOwned(call, id, (state) => approve(call, id, taskId, state)),
     "POST /v1/sessions/:a/tasks/:b/reject": (call, id, taskId) => send(call, id, { type: "approval.reject", taskId }),
     "POST /v1/sessions/:a/tasks/:b/cancel": (call, id, taskId) => send(call, id, { type: "task.cancel", taskId }),
     "GET /v1/sessions/:a/tasks/:b/output": (call, id, taskId) =>
@@ -322,13 +362,22 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     "DELETE /v1/secrets/:a": async ({ actor }, ref) =>
       (await secrets.remove(actor.id, ref, actor)) ? ok({}) : { status: 404, body: { code: "secret_not_found" } },
 
-    "POST /v1/devices": async (call) =>
-      (await present(call))
-        ? { status: 201, body: { code: pairings.offer(call.actor.id), expiresInMs: PAIRING_TTL_MS } }
-        : { status: 403, body: { code: "presence_required" } },
+    "GET /v1/devices": async ({ actor }) => ok(await devicesOf(devices, actor, clock())),
+    // a new device has no digest to unlock for, so it gets something to use once
+    "POST /v1/devices/challenge": async ({ actor }) =>
+      deps.confirmPresence ? ok({ challenge: challenges.issue(actor), expiresInMs: PRESENCE_TTL_MS }) : refusal("presence_required"),
+    "POST /v1/devices": async (call) => {
+      const { challenge, assertion } = await call.body(NewDevice);
+      const asked = challenge !== undefined && challenges.take(call.actor, challenge);
+      if (!asked || !(await present(call.actor, assertion, challenge))) return refusal("presence_required");
+      return { status: 201, body: { code: pairings.offer(call.actor.id, call.actor.deviceId), expiresInMs: PAIRING_TTL_MS } };
+    },
     "POST /v1/devices/:a/revoke": async ({ actor }, deviceId) => {
       const result = await deps.revoke({ kind: "device", userId: actor.id, deviceId }, actor);
       if (!result.ok) return refusal(result.code);
+      pairings.withdraw(actor.id, deviceId);
+      // the access is gone by now; a list that could not be written shows a device too many
+      await devices.delete(deviceKey(actor.id, deviceId)).catch(() => deps.say("a withdrawn device is still on the list"));
       // if this fails, it is removed when the next push asks about the device
       await deps.push?.unsubscribe(actor.id, deviceId).catch(() => undefined);
       return ok({ sessions: result.sessions, pending: result.pending });
@@ -347,10 +396,18 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       return ok({});
     },
 
-    "POST /v1/renew": async ({ actor }) =>
-      actor.deviceId === undefined
-        ? refusal("actor_not_allowed")
-        : ok({ credential: encodeCredential(pairings.renew(actor.id, actor.deviceId)), deviceId: actor.deviceId }),
+    "POST /v1/renew": async (call) => {
+      const { id: ownerId, deviceId } = call.actor;
+      if (deviceId === undefined) return refusal("actor_not_allowed");
+      await noteDevice(devices, { ownerId, deviceId }, clock());
+      // it may have been withdrawn while it was being put on the list
+      const fault = await callerFault(contextOf(call), "");
+      if (fault) {
+        await devices.delete(deviceKey(ownerId, deviceId));
+        return refusal(fault);
+      }
+      return ok({ credential: encodeCredential(pairings.renew(ownerId, deviceId)), deviceId });
+    },
 
     "GET /v1/events": async (call) => {
       const write = eventStream(call);
@@ -392,10 +449,13 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     }
     if (files.answer(req, res)) return undefined;
     if (req.method === "POST" && path === "/v1/pair") {
-      const { code } = z.object({ code: z.string() }).strict().parse(await readJson(req));
+      const { code, name } = Pair.parse(await readJson(req));
       const credential = pairings.redeem(code);
-      if (!credential) return { status: 403, body: { code: "pairing_refused" } };
-      return { status: 201, body: { credential: encodeCredential(credential), deviceId: credential.claims.deviceId } };
+      const deviceId = credential?.claims.deviceId;
+      if (!credential || deviceId === undefined) return { status: 403, body: { code: "pairing_refused" } };
+      // before it is let in, so that there is no device its owner cannot see
+      await noteDevice(devices, { ownerId: credential.claims.id, deviceId, ...(name ? { name } : {}) }, clock());
+      return { status: 201, body: { credential: encodeCredential(credential), deviceId } };
     }
 
     const who = await deps.authenticate(credentialIn(req));

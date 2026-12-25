@@ -14,6 +14,8 @@ export const DataArea = z.enum([
   "spaces",
   "task_output",
   "deletion_ledger",
+  "devices",
+  "egress_log",
 ]);
 export type DataArea = z.infer<typeof DataArea>;
 
@@ -21,7 +23,7 @@ export type AreaRule = {
   /** whose data it is: the person's, or the server's own record about what it did for them */
   owner: "user" | "server";
   /** the one part that may write it. The work area never writes to a control area. */
-  writer: "engine" | "broker" | "executor" | "lifecycle";
+  writer: "engine" | "broker" | "executor" | "lifecycle" | "api" | "proxy";
   zone: "control" | "work";
   backup: boolean;
   /** `names` lists what exists without the values */
@@ -40,4 +42,7 @@ export const DATA_AREAS: Record<DataArea, AreaRule> = {
   task_output: { owner: "user", writer: "executor", zone: "work", backup: true, export: "content" },
   // kept apart from backups: restoring an old copy of it would bring deleted data back
   deletion_ledger: { owner: "server", writer: "lifecycle", zone: "control", backup: false, export: "content" },
+  // names and times. On a new machine every device is added again, so an old list would be wrong
+  devices: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
+  egress_log: { owner: "server", writer: "proxy", zone: "control", backup: false, export: "content" },
 };

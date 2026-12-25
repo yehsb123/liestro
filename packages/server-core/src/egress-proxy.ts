@@ -2,40 +2,63 @@ import { lookup } from "node:dns/promises";
 import { createServer, type Server } from "node:http";
 import { connect as connectTcp, createServer as createSocketServer, isIPv4, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
+import type { EgressAttempt, EgressOutcome } from "./egress-policy";
 import { isPublicHost } from "./policy";
 
 const IDLE_MS = 60_000;
 const CONNECT_MS = 10_000;
 const MAX_CONNECTIONS = 256;
 
-export type EgressDecision = { ok: true; address: string } | { ok: false; reason: "malformed" | "port" | "private" | "unresolved" };
+export type EgressDecision = { ok: true; address: string } | { ok: false; reason: Exclude<EgressOutcome, "allowed"> };
 export type Resolve = (host: string) => Promise<readonly string[]>;
+/** Whether a host is one the session may reach; see `sessionAllows`. */
+export type Allows = (host: string) => Promise<boolean>;
 
 const resolveIpv4: Resolve = async (host) => (await lookup(host, { all: true, family: 4 })).map((a) => a.address);
+
+function targetOf(authority: string): { name: string; port: string } | undefined {
+  const [, host = "", port = ""] = /^([A-Za-z0-9.-]{1,253}):(\d{1,5})$/.exec(authority) ?? [];
+  try {
+    return host ? { name: new URL(`https://${host}`).hostname, port } : undefined; // spells 0x7f.1 and 2130706433 as 127.0.0.1
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Where a worker may connect to: port 443 of a host on the internet. The name is resolved here and
  * the connection goes to the address that was checked, so a name that points to a private address, or
  * changes to one a moment later, leads nowhere. One private address among several refuses them all.
+ *
+ * `allows` is asked before the name is looked up, because a lookup already carries the name out. Only a
+ * caller that fixes the host itself may leave it out: any public host will do then.
  */
-export async function decideEgress(authority: string, resolve: Resolve = resolveIpv4): Promise<EgressDecision> {
-  const [, host = "", port] = /^([A-Za-z0-9.-]{1,253}):(\d{1,5})$/.exec(authority) ?? [];
-  if (!host) return { ok: false, reason: "malformed" };
+export async function decideEgress(authority: string, resolve: Resolve = resolveIpv4, allows?: Allows): Promise<EgressDecision> {
+  const target = targetOf(authority);
+  if (!target) return { ok: false, reason: "malformed" };
+  const { name, port } = target;
   if (port !== "443") return { ok: false, reason: "port" };
-  let name: string;
-  try {
-    name = new URL(`https://${host}`).hostname; // spells 0x7f.1 and 2130706433 as 127.0.0.1
-  } catch {
-    return { ok: false, reason: "malformed" };
-  }
   if (!isPublicHost(name)) return { ok: false, reason: "private" };
+  if (allows && !(await allows(name))) return { ok: false, reason: "not_allowed" };
   const addresses = isIPv4(name) ? [name] : await resolve(name).catch((): string[] => []);
   const [address] = addresses;
   if (!address) return { ok: false, reason: "unresolved" };
   return addresses.every((a) => isIPv4(a) && isPublicHost(a)) ? { ok: true, address } : { ok: false, reason: "private" };
 }
 
-export type EgressOptions = { resolve?: Resolve; dial?: (address: string) => Socket };
+/** Told of every attempt before anything is dialled. When it rejects, nothing is. */
+export type RecordEgress = (attempt: EgressAttempt) => Promise<void>;
+export type EgressOptions = { resolve?: Resolve; dial?: (address: string) => Socket; record?: RecordEgress };
+/** For one session's proxy. Its list and its log cannot be left out. */
+export type SessionEgress = EgressOptions & { allows: Allows; record: RecordEgress };
+
+async function decideOnRecord(authority: string, options: EgressOptions, allows?: Allows): Promise<EgressDecision> {
+  const decision = await decideEgress(authority, options.resolve, allows);
+  const host = targetOf(authority)?.name;
+  await options.record?.({ ...(host ? { host } : {}), outcome: decision.ok ? "allowed" : decision.reason });
+  return decision;
+}
+
 const dial443 = (address: string) => connectTcp({ host: address, port: 443 });
 
 /**
@@ -44,13 +67,13 @@ const dial443 = (address: string) => connectTcp({ host: address, port: 443 });
  * to speak TLS. One connection at a time; a host that may not be reached ends it without a word.
  */
 export async function openEgressTunnel(path: string, host: string, options: EgressOptions = {}): Promise<{ close(): Promise<void> }> {
-  const { resolve, dial = dial443 } = options;
+  const { dial = dial443 } = options;
   const open = new Set<Socket>();
   const server = createSocketServer((client) => {
     open.add(client);
     client.on("close", () => open.delete(client));
     client.on("error", () => client.destroy());
-    decideEgress(`${host}:443`, resolve).then(
+    decideOnRecord(`${host}:443`, options).then(
       (decision) => {
         if (client.destroyed) return;
         if (!decision.ok) return void client.destroy();
@@ -88,12 +111,15 @@ export async function openEgressTunnel(path: string, host: string, options: Egre
 export type EgressProxy = { readonly server: Server; close(): Promise<void> };
 
 /**
- * The one way out for a browser, a desktop or a connector. It tunnels TLS and reads none of it, and
- * it asks nobody who they are: it has to listen on the internal network of the workers and nowhere
- * else. The caller starts it with `server.listen`. Plain http is refused.
+ * The one way out for the browser and the desktop of one session. It tunnels TLS and reads none of it,
+ * and it asks nobody who they are. So every session needs a proxy of its own, on an internal network
+ * with that session's workers and nobody else: the network is what says whose connection it is. The
+ * caller starts it with `server.listen`. Plain http is refused, and so is a host `allows` says no to.
+ *
+ * The list is asked for each new connection. One that is open already goes on until it ends.
  */
-export function createEgressProxy(options: EgressOptions = {}): EgressProxy {
-  const { resolve, dial = dial443 } = options;
+export function createEgressProxy(options: SessionEgress): EgressProxy {
+  const { allows, dial = dial443 } = options;
   const open = new Set<Duplex>();
   const server = createServer((_req, res) => {
     res.writeHead(403, { connection: "close" }).end();
@@ -106,7 +132,7 @@ export function createEgressProxy(options: EgressOptions = {}): EgressProxy {
     client.on("error", () => client.destroy());
     const refuse = (status: string) => void client.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
 
-    decideEgress(req.url ?? "", resolve).then(
+    decideOnRecord(req.url ?? "", options, allows).then(
       (decision) => {
         if (client.destroyed) return;
         if (!decision.ok) return refuse("403 Forbidden");

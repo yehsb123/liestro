@@ -1,7 +1,22 @@
+import { appendFile, mkdtemp, readdir, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createEgressProxy, decideEgress } from "./index";
+import {
+  EgressLog,
+  InMemorySessionStore,
+  createEgressProxy,
+  decideEgress,
+  dispatch,
+  hostAllowed,
+  openSession,
+  sessionAllows,
+  type Actor,
+  type EgressAttempt,
+  type SessionEgress,
+} from "./index";
 
 const endings: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -28,10 +43,15 @@ describe("where a worker may connect to", () => {
 
 describe("the egress proxy", () => {
   /** What the proxy answers to a CONNECT, and the tunnel. */
-  async function ask(path: string, resolved: string[], port: number) {
+  async function ask(path: string, resolved: string[], port: number, more: Partial<SessionEgress> = {}) {
     const dialled: string[] = [];
+    const seen: EgressAttempt[] = [];
+    const lookedUp: string[] = [];
     const proxy = createEgressProxy({
-      resolve: async () => resolved,
+      allows: async (host) => host === "example.com",
+      record: async (attempt) => void seen.push(attempt),
+      ...more,
+      resolve: async (host) => (lookedUp.push(host), resolved),
       dial: (address) => (dialled.push(address), connect({ host: "127.0.0.1", port })),
     });
     endings.push(() => proxy.close());
@@ -43,7 +63,7 @@ describe("the egress proxy", () => {
       asked.end();
     });
     socket.on("error", () => undefined);
-    return { status, socket, dialled };
+    return { status, socket, dialled, seen, lookedUp };
   }
 
   async function echo(): Promise<number> {
@@ -67,9 +87,85 @@ describe("the egress proxy", () => {
   });
 
   it("dials nobody for a private address", async () => {
-    const { status, socket, dialled } = await ask("example.com:443", ["192.168.0.1"], 1);
+    const { status, socket, dialled, seen } = await ask("example.com:443", ["192.168.0.1"], 1);
     expect(status).toBe(403);
     expect(dialled).toEqual([]);
+    expect(seen).toEqual([{ host: "example.com", outcome: "private" }]);
     socket.destroy();
+  });
+
+  it("neither looks up nor dials a host that is not on the list, and writes it down", async () => {
+    const { status, socket, dialled, seen, lookedUp } = await ask("evil.example:443", ["93.184.216.34"], 1);
+    expect(status).toBe(403);
+    expect([dialled, lookedUp]).toEqual([[], []]);
+    expect(seen).toEqual([{ host: "evil.example", outcome: "not_allowed" }]);
+    socket.destroy();
+  });
+
+  it("dials nobody when the list cannot be read or the attempt cannot be written down", async () => {
+    const broken = async () => Promise.reject(new Error("the disk is full"));
+    for (const more of [{ allows: broken }, { record: broken }]) {
+      const { status, socket, dialled } = await ask("example.com:443", ["93.184.216.34"], 1, more);
+      expect(status).toBe(502);
+      expect(dialled).toEqual([]);
+      socket.destroy();
+    }
+  });
+});
+
+describe("a session's list of hosts", () => {
+  it("means the host itself, or everything below a star", () => {
+    const list = ["example.com", "*.cdn.example"];
+    for (const good of ["example.com", "EXAMPLE.com.", "a.cdn.example", "a.b.cdn.example"]) expect(hostAllowed(list, good), good).toBe(true);
+    for (const bad of ["www.example.com", "notexample.com", "cdn.example", "evilcdn.example", "example.com.evil.test"]) {
+      expect(hostAllowed(list, bad), bad).toBe(false);
+    }
+  });
+
+  it("is that session's alone, starts empty, and counts from the next connection on", async () => {
+    const now = "2026-12-25T00:00:00.000Z";
+    const actor: Actor = { kind: "user", id: "owner" };
+    const store = new InMemorySessionStore();
+    for (const sessionId of ["s", "other"]) await openSession(store, { sessionId }, { now, actor });
+    const set = (hosts: string[]) => dispatch(store, "s", { type: "session.set_hosts", hosts }, { now, actor });
+    const allows = sessionAllows(store, "s");
+    expect(await allows("example.com")).toBe(false);
+    expect((await set(["example.com"])).ok).toBe(true);
+    expect(await allows("example.com")).toBe(true);
+    expect(await sessionAllows(store, "other")("example.com")).toBe(false);
+    expect(await sessionAllows(store, "none")("example.com")).toBe(false);
+
+    await set([]);
+    expect(await allows("example.com")).toBe(false);
+    await set(["example.com"]);
+    await dispatch(store, "s", { type: "session.stop" }, { now, actor });
+    expect(await allows("example.com")).toBe(false);
+
+    const agent: Actor = { kind: "agent", id: "a" };
+    expect(await dispatch(store, "other", { type: "session.set_hosts", hosts: ["example.com"] }, { now, actor: agent })).toEqual({
+      ok: false, code: "actor_not_allowed",
+    });
+  });
+});
+
+describe("the record of connections", () => {
+  it("is kept per session, newest first, survives a line that was cut off, and does not grow for ever", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "egress-"));
+    endings.push(() => rm(folder, { recursive: true, force: true }));
+    const pathOf = (sessionId: string) => join(folder, "log", sessionId);
+    const log = new EgressLog({ pathOf, clock: () => "2026-12-25T00:00:00.000Z", maxBytes: 1_000 });
+    expect(await log.list("s")).toEqual([]);
+    await Promise.all(["a", "b"].map((name) => log.add("s", "proxy", { host: `${name}.example`, outcome: "allowed" })));
+    await log.add("other", "connector", { outcome: "malformed" });
+    await appendFile(pathOf("s"), '{"at":"2026-');
+    await log.add("s", "proxy", { host: "c.example", outcome: "not_allowed" });
+    expect((await log.list("s")).map((r) => r.host)).toEqual(["c.example", "b.example", "a.example"]);
+    expect(await log.list("other")).toHaveLength(1);
+
+    for (let i = 0; i < 40; i += 1) await log.add("s", "proxy", { host: `n${i}.example`, outcome: "allowed" });
+    const kept = await log.list("s");
+    expect(kept[0]?.host).toBe("n39.example");
+    expect(kept.length).toBeLessThan(40);
+    expect((await readdir(join(folder, "log"))).sort()).toEqual(["other", "s", "s.1"]);
   });
 });

@@ -209,8 +209,11 @@ export type ChromiumHostDeps = {
   launcher: BrowserLauncher;
   /** pinned by digest */
   image: string;
-  /** Rejects unless the egress proxy answers and refuses a private address. Asked before every start. */
-  checkProxy: () => Promise<void>;
+  /**
+   * Rejects unless this session's own egress proxy answers, and refuses a private address and a host that
+   * is not on the session's list. Asked before every start.
+   */
+  checkProxy: (sessionId: string) => Promise<void>;
   isolationKey: KeyObject;
   authority: ExecutionAuthority;
   identityFor: (workerId: string, sessionId: string) => Promise<WorkerIdentity>;
@@ -226,7 +229,7 @@ export class ChromiumHost implements BrowserHost {
 
   async open(sessionId: string): Promise<OpenBrowser> {
     const { launcher, image, checkProxy, isolationKey, authority, identityFor, clock, saveOutput } = this.deps;
-    await checkProxy();
+    await checkProxy(sessionId);
     const spec = workerSpec({ profile: "browser", image, sessionId });
     const workerId = `c-${randomUUID()}`;
     const launched = await launcher.launch({ sessionId, workerId, spec });

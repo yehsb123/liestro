@@ -11,6 +11,9 @@ export function stateFolders(stateDir: string) {
     secrets: join(control, "secrets"),
     schedules: join(control, "schedules"),
     push: join(control, "push"),
+    devices: join(control, "devices"),
+    /** a file, one per session */
+    egressOf: (sessionId: string) => join(control, "egress", `${digestOf("liestro.egress.v1", { sessionId })}.jsonl`),
     deletions: join(control, "deletions"),
     /** one record for each bubblewrap worker that nobody has cleared away */
     workers: join(stateDir, "workers"),

@@ -6,8 +6,10 @@ import {
   BwrapSandboxHost,
   ChatModelConfig,
   DesktopSharing,
+  DeviceRecord,
   DockerCli,
   DockerSandboxHost,
+  EgressLog,
   EncryptedSecretBroker,
   ExecutionAuthority,
   FileSecretVault,
@@ -19,6 +21,7 @@ import {
   PushSubscriptionRecord,
   SandboxPreference,
   Schedule,
+  SurfaceLocks,
   TurnUrl,
   WebPush,
   authenticate,
@@ -63,6 +66,9 @@ import { stateFolders } from "./state-folders";
  * never share an origin with it. There is no browser or desktop worker to give it yet, and calls to
  * services outside need bubblewrap. What it has no worker for is refused and stays in the queue until
  * its approval lapses.
+ *
+ * Nothing here can tell yet whether a person has unlocked their device, so it approves nothing and lets
+ * no device add another. The way to add one is `LIESTRO_PAIR_OWNER`, for whoever runs the machine.
  */
 
 const SWEEP_MS = 30_000;
@@ -245,7 +251,8 @@ async function main(): Promise<void> {
         text === "" ? undefined : outputsOf(sessionId).save(text),
     };
     const bubblewrap = new BwrapSandboxHost({ ...shared, stateDir });
-    const connectorHost = new BwrapConnectorHost(bubblewrap);
+    const egress = new EgressLog({ pathOf: folders.egressOf, clock });
+    const connectorHost = new BwrapConnectorHost(bubblewrap, {}, egress);
     // Gmail and GitHub are extras, so a machine that cannot call them still gets a server
     const canCall = await connectorHost.check().then(
       () => true,
@@ -254,8 +261,10 @@ async function main(): Promise<void> {
         return false;
       },
     );
+    const locks = new SurfaceLocks();
     const server = await startServer({
       preference,
+      locks,
       candidates: [
         ...(image ? [dockerCandidate(new DockerSandboxHost({ ...shared, docker: new DockerCli(), image }))] : []),
         bwrapCandidate(bubblewrap),
@@ -273,7 +282,7 @@ async function main(): Promise<void> {
 
     const pump = createTaskPump({ sessions, run: server.run, say });
     endings.push(async () => pump.close());
-    const sharing = new DesktopSharing({ store: sessions, system, clock });
+    const sharing = new DesktopSharing({ store: sessions, system, clock, locks });
     endings.push(() => sharing.closeAll());
 
     const pairings = createPairings({ keys: keys.identity, clock });
@@ -291,6 +300,8 @@ async function main(): Promise<void> {
       secrets,
       sharing,
       pairings,
+      devices: new JsonFiles<DeviceRecord>(folders.devices, DeviceRecord),
+      egress,
       notices,
       readOutput,
       spaceUrl: (space, preview) => spaceUrl + spacePath(space, keys.link, preview ? { now: clock() } : undefined),
@@ -326,6 +337,7 @@ async function main(): Promise<void> {
 
     stopOnSignals({ stop: endAll }, process, say);
     say(`ready on ${publicUrl}, workers run in ${server.sandbox}, answers come from ${model.provider}`);
+    say("approvals and adding a device from another one are refused: this server cannot check a device's lock yet");
     // whoever sees this line can become the owner once, so it is printed only when asked for
     if (pairFor) say(`open within ten minutes on the device to add: ${publicUrl}/#pair=${pairings.offer(pairFor)}`);
   } catch (error) {

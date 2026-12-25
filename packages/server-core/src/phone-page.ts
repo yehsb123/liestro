@@ -70,7 +70,10 @@ export function phonePage(nonce: string, files: StaticFiles): string {
     <label>쓰는 도구 <select name="use"><option value="anthropic model.call">Anthropic 모델</option><option value="openai model.call">OpenAI 모델</option>
     <option value="local model.call">직접 띄운 모델</option><option value="connector connector.call">Gmail, GitHub 연결</option><option value="chromium browser.fill_credential">브라우저 로그인</option></select></label>
     <label>값 <input name="value" type="password" required autocomplete="off"></label><button>저장</button></form></section>
-  <section><h2>기기</h2><div class="row"><button id="pair">기기 추가</button><button id="push" hidden>알림 켜기</button><button id="quiet" hidden>알림 끄기</button><button id="forget" class="risky">이 기기 끊기</button></div><p id="code"></p></section>
+  <section><h2>접속 허용 목록</h2>
+    <form id="hosts"><label>이 세션의 브라우저와 데스크톱이 접속할 수 있는 사이트 (한 줄에 하나, 비우면 모두 막음) <textarea name="hosts" placeholder="example.com&#10;*.example.com"></textarea></label><button>저장</button></form>
+    <details><summary>연결 기록</summary><div class="card"><pre id="connections"></pre></div></details></section>
+  <section><h2>기기</h2><div id="devices"></div><div class="row"><button id="pair">기기 추가</button><button id="push" hidden>알림 켜기</button><button id="quiet" hidden>알림 끄기</button><button id="forget" class="risky">이 기기 끊기</button></div><p id="code"></p></section>
 </main>
 <dialog id="output"><pre></pre><form method="dialog"><button>닫기</button></form></dialog>
 <script nonce="${nonce}">${SCRIPT}</script>
@@ -125,7 +128,10 @@ const STATE = { awaiting_approval: "승인 대기", queued: "대기 중", runnin
 const WHY = { unauthenticated: "기기를 다시 등록하세요.", identity_expired: "기기를 다시 등록하세요.", identity_revoked: "끊긴 기기입니다.",
   approval_expired: "승인 시간이 지났습니다. 작업을 다시 요청하세요.", sandbox_unavailable: "이 서버에는 아직 이 기능을 실행할 곳이 없습니다.",
   session_stopped: "종료된 세션입니다.", session_not_ready: "세션이 멈춰 있습니다. 다시 시작한 뒤 시도하세요.", invalid_command: "입력한 내용을 확인하세요.",
-  pairing_refused: "등록 코드가 틀렸거나 시간이 지났습니다.", presence_required: "기기 잠금을 확인하지 못했습니다." };
+  pairing_refused: "등록 코드가 틀렸거나 시간이 지났습니다.", presence_required: "본인 확인이 되지 않아 거절했습니다. 이 서버에 본인 확인이 준비돼 있는지 확인하세요.",
+  approval_mismatch: "요청 내용이 화면과 달라졌습니다. 새로 고친 뒤 다시 확인하세요.", approval_not_pending: "이미 처리된 요청입니다.",
+  resource_busy: "브라우저나 데스크톱을 다른 작업이 쓰고 있습니다. 잠시 뒤 다시 시도하세요." };
+const OUTCOME = { allowed: "허용함", malformed: "주소 오류", port: "막은 포트", private: "사설 주소", not_allowed: "허용 안 됨", unresolved: "주소를 찾지 못함" };
 
 function el(tag, props, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -168,7 +174,7 @@ async function listen(res, on) {
 
 const card = (title, action, ...rest) =>
   el("div", { className: "card" }, el("strong", { textContent: title }), el("pre", { textContent: JSON.stringify(action, null, 1) }), ...rest);
-const answer = (taskId, what) => async () => { draw(await api("POST", here("/tasks/" + encodeURIComponent(taskId) + "/" + what), {})); };
+const answer = (taskId, what, body) => async () => { draw(await api("POST", here("/tasks/" + encodeURIComponent(taskId) + "/" + what), body || {})); };
 
 function draw(view) {
   $("status").textContent = "세션 " + STATE[view.session.status];
@@ -176,7 +182,7 @@ function draw(view) {
   $("approvals").replaceChildren(...view.approvals.map((a) => card(
     a.reasonSummary, a.action,
     el("p", { textContent: "위험도: " + RISK[a.risk] + " · 요청: " + a.askedBy + " · " + new Date(a.expiresAt).toLocaleTimeString() + "까지" }),
-    el("div", { className: "row" }, button("승인", answer(a.taskId, "approve"), a.risk !== "read"), button("거절", answer(a.taskId, "reject"))),
+    el("div", { className: "row" }, button("승인", answer(a.taskId, "approve", { digest: a.digest }), a.risk !== "read"), button("거절", answer(a.taskId, "reject"))),
   )));
   if (!view.approvals.length) $("approvals").textContent = "기다리는 요청이 없습니다.";
   $("tasks").replaceChildren(...view.tasks.map((t) => {
@@ -200,9 +206,21 @@ async function refresh() {
     new Option(s.id.slice(0, 8) + " · " + STATE[s.status] + (s.waiting ? " · 승인 " + s.waiting : ""), s.id, false, s.id === current)));
   $("app").hidden = !current;
   if (!current) return say("새 세션을 만들면 시작할 수 있습니다.");
-  const [view, spaces, schedules, secrets] = await Promise.all([
-    api("GET", here()), api("GET", here("/spaces")), api("GET", "/v1/schedules"), api("GET", "/v1/secrets")]);
+  const [view, spaces, schedules, secrets, devices, egress] = await Promise.all([
+    api("GET", here()), api("GET", here("/spaces")), api("GET", "/v1/schedules"), api("GET", "/v1/secrets"),
+    api("GET", "/v1/devices"), api("GET", here("/egress"))]);
   draw(view);
+  const when = (time) => new Date(time).toLocaleString();
+  $("devices").replaceChildren(...devices.map((d) => el("div", { className: "card row" },
+    el("span", { textContent: (d.name || "이름 없는 기기") + (d.current ? " (이 기기)" : "") + (d.expired ? " · 만료됨" : "") + " · 등록 " + when(d.pairedAt) + " · 마지막 연결 " + when(d.renewedAt) }),
+    ...(d.current ? [] : [button("끊기", async () => {
+      if (!confirm("이 기기를 끊으면 그 기기로 시킨 끝나지 않은 작업도 취소됩니다. 끊을까요?")) return;
+      await api("POST", "/v1/devices/" + encodeURIComponent(d.deviceId) + "/revoke", {});
+      await refresh();
+    }, true)]))));
+  // what somebody is typing is left alone
+  if (document.activeElement !== $("hosts").hosts) $("hosts").hosts.value = egress.hosts.join("\\n");
+  $("connections").textContent = egress.connections.map((c) => when(c.at) + " · " + (c.host || "?") + " · " + OUTCOME[c.outcome]).join("\\n") || "연결 기록이 없습니다.";
   const link = (text, href) => el("a", { href, textContent: text, target: "_blank", rel: "noreferrer noopener" });
   $("spaces").replaceChildren(...spaces.map((s) => el("div", { className: "card row" }, el("strong", { textContent: s.name }),
     link("미리 보기", s.previewUrl), ...(s.publicUrl ? [link("공개된 주소", s.publicUrl)] : []))));
@@ -266,7 +284,12 @@ $("secret").onsubmit = (event) => {
     await refresh();
   });
 };
-$("sessions").onchange = (event) => { current = event.target.value; talk = []; $("chat").replaceChildren(); run(refresh); };
+$("hosts").onsubmit = (event) => {
+  event.preventDefault();
+  const hosts = event.target.hosts.value.split("\\n").map((line) => line.trim()).filter(Boolean);
+  run(async () => { draw(await api("POST", here("/egress"), { hosts })); say("접속 허용 목록을 저장했습니다."); });
+};
+$("sessions").onchange =(event) => { current = event.target.value; talk = []; $("chat").replaceChildren(); run(refresh); };
 $("new").onclick = () => run(async () => { current = (await api("POST", "/v1/sessions", {})).session.id; await refresh(); });
 for (const what of ["pause", "resume", "stop"]) {
   $(what).onclick = () => {
@@ -276,7 +299,8 @@ for (const what of ["pause", "resume", "stop"]) {
 }
 $("level").onchange = (event) => run(async () => draw(await api("POST", here("/autonomy"), { level: Number(event.target.value) })));
 $("pair").onclick = () => run(async () => {
-  const { code } = await api("POST", "/v1/devices", {});
+  const { challenge } = await api("POST", "/v1/devices/challenge", {});
+  const { code } = await api("POST", "/v1/devices", { challenge });
   $("code").textContent = "10분 안에 새 기기에서 여세요: " + location.origin + "/#pair=" + code;
 });
 $("forget").onclick = () => {
@@ -320,8 +344,13 @@ $("quiet").onclick = () => run(async () => {
 $("join").onsubmit = (event) => {
   event.preventDefault();
   const code = event.target.code.value.split("#pair=").pop().trim();
-  run(async () => { keep(await api("POST", "/v1/pair", { code })); location.reload(); });
+  run(async () => { await pair(code); location.reload(); });
 };
+/** The name is only there for its owner to tell their devices apart. */
+async function pair(code) {
+  const kind = /iPhone|iPad|Android|Windows|Macintosh|Linux/.exec(navigator.userAgent);
+  keep(await api("POST", "/v1/pair", { code, name: kind ? kind[0] : "Browser" }));
+}
 
 function keep({ credential, deviceId }) { localStorage.setItem(KEY, credential); localStorage.setItem(DEVICE, deviceId); }
 const renew = async () => keep(await api("POST", "/v1/renew", {}));
@@ -345,7 +374,7 @@ run(async () => {
   const code = /^#pair=(.+)$/.exec(location.hash);
   if (code) {
     history.replaceState(null, "", "/");
-    keep(await api("POST", "/v1/pair", { code: code[1] }));
+    await pair(code[1]);
   }
   if (!localStorage.getItem(KEY)) {
     // an app on the home screen has a storage of its own and is not opened by an address

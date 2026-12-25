@@ -218,6 +218,14 @@ function carryOut(work: Work, command: SessionCommand): RefusalCode | undefined 
       return undefined;
     }
 
+    case "session.set_hosts": {
+      const hosts = [...new Set(command.hosts)].sort();
+      session.allowedHosts = hosts;
+      session.updatedAt = work.now;
+      note(work, "session.hosts_changed", { hosts });
+      return undefined;
+    }
+
     case "task.submit": {
       if (tasks.some((t) => t.id === command.taskId)) return "duplicate_task";
       if (tasks.filter((t) => !isFinished(t.status)).length >= MAX_OPEN_TASKS) return "too_many_open_tasks";
@@ -322,6 +330,10 @@ function carryOut(work: Work, command: SessionCommand): RefusalCode | undefined 
       if (approval?.status !== "pending") return "approval_not_pending";
       const approve = command.type === "approval.approve";
       if (approve && hasLapsed(approval, work.now)) return "approval_expired";
+      // a yes is to the question the person was shown, and that may not be the one that is here now
+      if (command.type === "approval.approve" && command.digest !== undefined && command.digest !== approval.digest) {
+        return "approval_mismatch";
+      }
       // saying no is always possible; saying yes to a question that was changed is not
       const fault = approve ? questionFault(session, task, approval) : undefined;
       if (fault) return fault;

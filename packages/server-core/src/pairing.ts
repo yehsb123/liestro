@@ -8,7 +8,9 @@ const CODE = /^[A-Za-z0-9_-]{43}$/;
 
 export type Pairings = {
   /** A code for one new device of this person, to be shown as a QR code. Good once, for ten minutes. */
-  offer(ownerId: string): string;
+  offer(ownerId: string, byDeviceId?: string): string;
+  /** Void the codes a device made. One that is cut off must not leave a way back in. */
+  withdraw(ownerId: string, byDeviceId: string): void;
   /** Trade a code for the credential of a new device, or nothing when the code is not good. */
   redeem(code: unknown): SignedIdentity | undefined;
   /** A fresh credential for a device whose present one was just checked. */
@@ -21,7 +23,7 @@ export type Pairings = {
  * renew, because the caller has to `authenticate` it first.
  */
 export function createPairings({ keys, clock }: { keys: IdentityKeys; clock: () => string }): Pairings {
-  const offers = new Map<string, { ownerId: string; until: number }>();
+  const offers = new Map<string, { ownerId: string; byDeviceId?: string; until: number }>();
   const nameOf = (code: string) => digestOf("liestro.pairing.v1", { code });
 
   const renew = (ownerId: string, deviceId: string): SignedIdentity => {
@@ -32,14 +34,19 @@ export function createPairings({ keys, clock }: { keys: IdentityKeys; clock: () 
 
   return {
     renew,
-    offer: (ownerId) => {
+    withdraw: (ownerId, byDeviceId) => {
+      for (const [name, offer] of offers) {
+        if (offer.ownerId === ownerId && offer.byDeviceId === byDeviceId) offers.delete(name);
+      }
+    },
+    offer: (ownerId, byDeviceId) => {
       const now = Date.parse(clock());
       for (const [name, { until }] of offers) if (now >= until) offers.delete(name);
       // the oldest goes, so that forgotten ones cannot keep a new device out
       const [oldest] = offers.keys();
       if (offers.size >= MAX_OFFERS && oldest) offers.delete(oldest);
       const code = randomBytes(32).toString("base64url");
-      offers.set(nameOf(code), { ownerId, until: now + PAIRING_TTL_MS });
+      offers.set(nameOf(code), { ownerId, byDeviceId, until: now + PAIRING_TTL_MS });
       return code;
     },
     redeem: (code) => {

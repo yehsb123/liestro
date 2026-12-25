@@ -1,6 +1,7 @@
 import { dispatch, type DispatchResult } from "./dispatch";
 import type { SessionStore } from "./ports";
 import { SessionState, type Actor, type ServerTask } from "./state";
+import { surfaceOf } from "./surface-locks";
 
 export const DEFAULT_PARALLEL_TASKS = 4;
 
@@ -24,7 +25,9 @@ const laneOf = (sessionId: string, { submittedBy }: ServerTask): Lane => ({
  * agents run side by side, up to `maxParallel` in the whole server.
  *
  * It decides nothing: `run` asks the engine again whether the task may start. A task that could not
- * start stays queued and is tried once per kick.
+ * start stays queued and is tried once per kick. One that found the session's browser or desktop in use
+ * holds back the later ones of its submitter, and is tried again when a task that used either has ended.
+ * In every other case, a person who had the desktop for one, the next sweep tries again.
  */
 export function createTaskPump(deps: {
   sessions: SessionStore;
@@ -36,6 +39,8 @@ export function createTaskPump(deps: {
   const active = new Set<string>();
   /** lanes to look at again: they were kicked while busy, or while every place was taken */
   const waiting = new Map<string, Lane>();
+  /** sessions with a task that found a browser or a desktop in use */
+  const blocked = new Set<string>();
   let closed = false;
 
   const queued = async (sessionId: string): Promise<ServerTask[]> => {
@@ -68,18 +73,26 @@ export function createTaskPump(deps: {
       const next = (await queued(sessionId)).find((t) => laneOf(sessionId, t).key === key && !tried.has(t.id));
       if (!next) return;
       tried.add(next.id);
-      await run(sessionId, next.id);
+      const result = await run(sessionId, next.id);
+      if (!result.ok && result.code === "resource_busy") {
+        blocked.add(sessionId);
+        return;
+      }
+      // only when it was carried out: two tasks that cannot start would wake each other for ever
+      if (result.ok && surfaceOf(next.action.kind) && blocked.delete(sessionId)) kick(sessionId);
     }
   };
 
+  const kick = (sessionId: string): void => {
+    if (closed) return;
+    queued(sessionId).then(
+      (tasks) => new Map(tasks.map((t) => laneOf(sessionId, t)).map((lane) => [lane.key, lane])).forEach(start),
+      () => say("queued work could not be read, it stays in the queue"),
+    );
+  };
+
   return {
-    kick: (sessionId) => {
-      if (closed) return;
-      queued(sessionId).then(
-        (tasks) => new Map(tasks.map((t) => laneOf(sessionId, t)).map((lane) => [lane.key, lane])).forEach(start),
-        () => say("queued work could not be read, it stays in the queue"),
-      );
-    },
+    kick,
     close: () => {
       closed = true;
       waiting.clear();
