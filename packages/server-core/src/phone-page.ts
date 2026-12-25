@@ -331,7 +331,7 @@ $("direct").onsubmit = (event) => {
     try { data = JSON.parse(action); } catch { throw new Error("작업 데이터가 올바른 JSON이 아닙니다."); }
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (time) await api("POST", here("/schedules"), { when: { type: "daily", time, timeZone }, action: data, reasonSummary: "매일 " + time + " 예약" });
-    else await api("POST", here("/tasks"), { action: data });
+    else await api("POST", here("/tasks"), { action: data, reasonSummary: "직접 넣은 작업" });
     await refresh();
   });
 };
