@@ -95,14 +95,21 @@ export class OutputTracker {
 // ── the window in front → a shape ──
 
 /**
- * Chromium-family programs, which this sensor says nothing about.
+ * Browsers, which this sensor says nothing about, whatever engine they run.
  *
- * The browser extension already reports what happens in a browser, by tab and by host. The same
- * fact arriving twice is the runtime counting it twice, and the copy this sensor could send is
- * the coarser one: one window title where the extension has the site the person is actually on.
+ * What a browser window is called is the title of the page somebody is reading, and this agent's
+ * README promises that is neither sent nor photographed. Where the browser extension runs it
+ * already reports the same moment by tab and by host, so the copy this sensor could send would
+ * only be a second, coarser one. The list held the Chromium family alone, which is where the
+ * extension runs, and every other browser's page titles went out.
+ *
  * Matched on the whole program name, since "chromedriver" and "operator-console" are not browsers.
  */
-const BROWSER_APPS = new Set(["chrome", "msedge", "brave", "chromium", "vivaldi", "opera", "whale", "arc", "thorium"]);
+const BROWSER_APPS = new Set([
+  "chrome", "msedge", "brave", "chromium", "vivaldi", "opera", "whale", "arc", "thorium", "duckduckgo",
+  "firefox", "librewolf", "waterfox", "zen", "floorp", "palemoon", "seamonkey", "mullvadbrowser",
+  "iexplore", "microsoftedge",
+]);
 
 /** What this sensor will say about the window in front: which program, and what the window is called. */
 export type WindowShape = { app: string; window: string };
