@@ -85,6 +85,42 @@ describe("the name beside a box", () => {
     expect(labelOf(doc.querySelector('[name="dest"]')!)).toBe("Where to?");
   });
 
+  /**
+   * A label may do both at once: wrap the box and name it with `for`. That label was read whole,
+   * because only the one found by wrapping was read from a copy without its controls.
+   */
+  it("is the label's own words when the label wraps the box and is tied to it by id as well", () => {
+    const doc = page(
+      `<label for="bio">소개 <textarea id="bio">작년에 써 둔 자기소개 전문</textarea></label>
+       <label for="lang">표시 언어 <select id="lang"><option>한국어</option><option>English</option></select></label>`,
+    );
+    expect(labelOf(doc.querySelector("#bio")!)).toBe("소개");
+    expect(labelOf(doc.querySelector("#lang")!)).toBe("표시 언어");
+    expect(sent(doc)).not.toContain("작년에");
+    expect(sent(doc)).not.toContain("English");
+  });
+
+  /** An editor that is not a form control holds what somebody typed just the same. */
+  it("leaves out an editor inside the label that is not a form control", () => {
+    for (const editor of [
+      `<div contenteditable="true">직접 쓴 글</div>`,
+      `<div contenteditable>직접 쓴 글</div>`,
+      `<div role="textbox">직접 쓴 글</div>`,
+      `<div role="searchbox">직접 쓴 글</div>`,
+      `<div role="combobox">직접 쓴 글</div>`,
+    ]) {
+      const wrapping = page(`<label>메모 ${editor}<input name="memo"></label>`);
+      expect(labelOf(wrapping.querySelector("input")!), editor).toBe("메모");
+      const tied = page(`<label for="memo">메모 ${editor}</label><input id="memo">`);
+      expect(labelOf(tied.querySelector("input")!), editor).toBe("메모");
+    }
+  });
+
+  it("keeps the words of a label the page marked as not editable", () => {
+    const doc = page(`<label>메모 <span contenteditable="false">(선택)</span><input name="memo"></label>`);
+    expect(labelOf(doc.querySelector("input")!)).toBe("메모 (선택)");
+  });
+
   it("falls back to the placeholder, and to nothing at all, when the page named no box", () => {
     const doc = page(`<input name="q" placeholder="무엇을 찾으세요?"><input name="r">`);
     expect(labelOf(doc.querySelector('[name="q"]')!)).toBe("무엇을 찾으세요?");
