@@ -354,6 +354,7 @@ const CONTENT: Record<string, string> = {
   "The same action has repeated several times. Related context is now beside your work.":
     "같은 행동이 여러 번 반복됐습니다. 관련 컨텍스트를 작업 옆에 두었습니다.",
   Dismiss: "닫기",
+  "This part could not be shown.": "이 부분을 표시할 수 없습니다.",
   "What repeated": "반복된 것",
   Signal: "신호",
   Detail: "내용",
