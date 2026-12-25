@@ -38,7 +38,7 @@ the credential does.
 - Devices that were paired before this have no lock. They can look, reject and cut off, and have to be paired
   again to approve. The first one needs `LIESTRO_PAIR_OWNER` again.
 - Another host name in `LIESTRO_PUBLIC_URL` makes every lock useless, and every device is paired again.
-- The default address, `http://127.0.0.1:8790`, cannot check a lock. `http://localhost:8790` can.
+- The default address is `http://localhost:8790`, by name: `http://127.0.0.1:8790` cannot check a lock.
 - Synced keys, which is what iPhones make, always report a counter of zero. A copy of one cannot be noticed.
   Every challenge is good for one question, so an old answer is of no use either way.
 - A synced key can be on the person's other devices too. It counts only together with the credential of the

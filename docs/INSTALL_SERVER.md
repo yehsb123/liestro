@@ -59,9 +59,9 @@ sudo journalctl -u liestro -n 20
 
 1. 로그에 나온 주소를 10분 안에 추가할 기기에서 엽니다. 폰에서 열려면 먼저 [`CDN_AND_PROXY.md`](CDN_AND_PROXY.md)
    대로 주소를 정해야 합니다.
-2. 연결이 되면 `LIESTRO_PAIR_OWNER` 를 비우고 다시 시작합니다. 폰 잠금 확인이 아직 없어서 연결된
-   기기에서 다른 기기를 추가할 수 없습니다. 기기를 더 추가할 때도 이 방법을 씁니다. 같은 이유로 승인이 필요한
-   작업은 지금 모두 거절됩니다.
+2. 연결이 되면 2분 안에 화면의 잠금 등록 버튼을 누르고, `LIESTRO_PAIR_OWNER` 를 비운 뒤 다시 시작합니다.
+   승인과 다른 기기 추가에는 등록한 잠금이 필요합니다. 잠금 확인은 https 주소나 `http://localhost` 에서만
+   동작합니다.
 3. GitHub를 쓰려면 화면에서 용도를 "Gmail, GitHub 연결"로 골라 토큰을 저장합니다. 출처는 GitHub이
    `https://api.github.com`, Gmail이 `https://gmail.googleapis.com` 입니다. Gmail은 로그인 절차가 없어서 직접
    발급한 액세스 토큰만 쓸 수 있고, 이 토큰은 보통 1시간이면 만료됩니다.

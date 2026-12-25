@@ -171,7 +171,8 @@ async function main(): Promise<void> {
   const httpHost = given("LIESTRO_HTTP_HOST") ?? "127.0.0.1";
   const httpPort = envNumber(process.env.LIESTRO_HTTP_PORT, 8790, "LIESTRO_HTTP_PORT", 1, 65_535);
   const spacePort = envNumber(process.env.LIESTRO_SPACE_PORT, 8791, "LIESTRO_SPACE_PORT", 1, 65_535);
-  const publicUrl = readOrigin("LIESTRO_PUBLIC_URL", `http://127.0.0.1:${httpPort}`);
+  // by name, because browsers offer no WebAuthn on a bare IP address and every approval needs it
+  const publicUrl = readOrigin("LIESTRO_PUBLIC_URL", `http://localhost:${httpPort}`);
   const spaceUrl = readOrigin("LIESTRO_SPACE_URL", `http://127.0.0.1:${spacePort}`);
   if (publicUrl === spaceUrl) throw new Error("LIESTRO_SPACE_URL has to be another origin than LIESTRO_PUBLIC_URL");
   const assetUrl = given("LIESTRO_ASSET_URL") && readOrigin("LIESTRO_ASSET_URL", publicUrl);
