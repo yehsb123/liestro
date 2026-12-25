@@ -76,7 +76,7 @@ export function deterministicDecision(ctx: DecisionContext): RuntimeDecision {
       reasonSummary:
         "Problem detected in the current context; assembled read-only diagnostics and an incident view.",
     };
-  } else if (PROBLEM_CLOSERS.has(event.type) || significance.reasonCodes.includes("network_shape")) {
+  } else if (PROBLEM_CLOSERS.has(event.type) || significance.reasonCodes.includes("network_shape") || significance.reasonCodes.includes("restore_held")) {
     // A resolution always de-escalates first — before any behavior-driven augmentation is considered.
     // (no problem is open here, so a "network_shape" signal can only be the last failing host recovering)
     decision = {

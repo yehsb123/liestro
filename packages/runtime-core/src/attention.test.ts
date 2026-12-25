@@ -30,6 +30,20 @@ describe("the guard reads the attention the belief holds", () => {
     expect(incident(core)).toBeDefined();
   });
 
+  it("takes the panel down on the next tick after the typing, though the problem is long over", async () => {
+    const core = createRuntimeCore(makeClock());
+    await core.ingest(ev("e1", "development.server_error", "critical"));
+    await core.ingest(typingIn("f1", "incident-logs"));
+    await core.ingest(ev("e2", "development.server_recovered", "info"));
+    await core.ingest(ev("f2", "user.focus_changed", "debug", { typing: false }));
+    expect(incident(core)).toBeDefined();
+
+    await core.ingest(ev("r1", "runtime.reconcile", "debug"));
+    expect(incident(core)).toBeUndefined();
+    // and only once: with nothing held, a tick is nothing to think about
+    expect((await core.ingest(ev("r2", "runtime.reconcile", "debug"))).deliberated).toBe(false);
+  });
+
   it("lets the panel go once the typing has stopped", async () => {
     const core = createRuntimeCore(makeClock());
     await core.ingest(ev("e1", "development.server_error", "critical"));

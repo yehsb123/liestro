@@ -1,5 +1,5 @@
 import type { IngestResult, RuntimeClock, RuntimeCore } from "./index";
-import type { MatterEvent } from "@particle/contracts";
+import type { AutonomyLevel, MatterEvent } from "@particle/contracts";
 import { createRuntimeCore } from "./factory";
 
 export type ReplayResult = {
@@ -15,7 +15,7 @@ export type ReplayResult = {
 export async function replay(
   events: MatterEvent[],
   clock?: RuntimeClock,
-  opts: { memory?: { preferences?: { key: string; weight: number }[] } | null } = {},
+  opts: { memory?: { preferences?: { key: string; weight: number }[] } | null; autonomyLevel?: AutonomyLevel } = {},
 ): Promise<ReplayResult> {
   // Event-sourced clock: "now" is the timestamp of the event being replayed, so cooldown/dwell
   // guards see the same gaps they saw live. A wall clock would collapse minutes into microseconds
@@ -39,6 +39,8 @@ export async function replay(
   }
   const eventClock: RuntimeClock = { iso: () => current, ms: () => currentMs };
   const core = createRuntimeCore(clock ?? eventClock);
+  // nor is the autonomy level, and a body that was not let to change must not change here
+  if (opts.autonomyLevel !== undefined) core.setAutonomyLevel(opts.autonomyLevel);
   // learned preferences are not events — seed them so a verify run judges the log the same way
   if (opts.memory && events[0]) core.importMemory(events[0].sessionId, opts.memory);
   const steps: IngestResult[] = [];

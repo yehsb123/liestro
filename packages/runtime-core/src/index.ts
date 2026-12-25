@@ -11,7 +11,7 @@ import type {
   UIPatch,
   WorldState,
 } from "@particle/contracts";
-import { emptyWorldState, WorldState as WorldStateSchema, UIBlueprint as UIBlueprintSchema } from "@particle/contracts";
+import { emptyWorldState, isStructuralOp, WorldState as WorldStateSchema, UIBlueprint as UIBlueprintSchema } from "@particle/contracts";
 import { reduce } from "@particle/world-model";
 import {
   evaluateSignificance,
@@ -106,6 +106,8 @@ type SessionState = {
   redoStack: { patch: UIPatch; meta: { intent: string; variant?: string; componentIds: string[]; refund?: string }; unlearn?: string; relearn?: string }[];
   lastMorphAt?: number;
   lastMajorMorphAt?: number;
+  /** a return to normal was held, and the panel of a finished problem is still up */
+  owesRestore?: boolean;
   presence: PresenceState;
   memory: MemorySystem;
   /** how many audit records this session has been given; see `record` */
@@ -386,6 +388,10 @@ export class RuntimeCore {
     if (!significance.shouldDeliberate && intentChanged(prevIntent, nextIntent) && nextIntent.label === "switching") {
       significance = { ...significance, shouldDeliberate: true, reasonCodes: [...significance.reasonCodes.filter((c) => c !== "reflex_only"), "intent_transition", "deliberate"] };
     }
+    // The problem is over, so the tick alone would find nothing to do and its panel would stay for good.
+    if (event.type === "runtime.reconcile" && s.owesRestore && s.world.activeProblems.length === 0) {
+      significance = { ...significance, shouldDeliberate: true, reasonCodes: [...significance.reasonCodes.filter((c) => c !== "reflex_only"), "restore_held", "deliberate"] };
+    }
     s.presence = nextPresence(s.presence, significance);
 
     const base: IngestResult = {
@@ -412,7 +418,10 @@ export class RuntimeCore {
       worldState: s.world,
       significance,
     });
-    const { decision, unregistered } = withoutUnregistered(decided, (id) => this.deps.registry.has(id));
+    const { decision: known, unregistered } = withoutUnregistered(decided, (id) => this.deps.registry.has(id));
+    // Approvals and the trail are keyed by this name. A model that used one twice had its second
+    // question taken for one already asked, so the name is the event's and never the model's.
+    const decision = { ...known, id: `dec-${event.id}` };
     audit.push(this.record(event.sessionId, "decision", { id: decision.id, reasonSummary: decision.reasonSummary, providerId, usedFallback }));
     // By name only: the input a model wrote for something that does not exist is not worth keeping.
     if (unregistered.length > 0) {
@@ -534,7 +543,13 @@ export class RuntimeCore {
       });
       morph.guardReasonCodes = guard.reasonCodes;
       morph.dropped = guard.dropped.map((d) => `${d.op.op}:${d.reason}`);
-      if (!guard.allowed) {
+      // What an incident or a recovery does to the layout around it (folding the files away,
+      // opening them again) only makes sense next to the panel arriving or leaving. With that part
+      // held, the rest is a change nobody decided on, and may point at a panel that never came.
+      const structural = (patch: UIPatch) => patch.operations.some((op) => isStructuralOp(op.op));
+      const allowed = guard.allowed && (structural(guard.patch) || !structural(desired));
+      if (!allowed) {
+        if (deEscalation) s.owesRestore = true;
         // timing holds are temporary — tell the host when to try again (as an EVENT, so replay sees it too)
         const now = this.deps.clock.ms();
         if (guard.reasonCodes.includes("cooldown_active") && s.lastMorphAt !== undefined) {
@@ -549,7 +564,7 @@ export class RuntimeCore {
       // letting it out of ingest — an unusable body is worse than an unchanged one.
       let applied: ApplyResult | null = null;
       let applyError: string | undefined;
-      if (guard.allowed) {
+      if (allowed) {
         try {
           applied = applyPatch(s.blueprint, guard.patch, this.deps.clock.iso());
         } catch (err) {
@@ -570,6 +585,7 @@ export class RuntimeCore {
         s.blueprint = next;
         const t = this.deps.clock.ms();
         s.lastMorphAt = t;
+        if (deEscalation) s.owesRestore = false;
         if (!deEscalation) s.lastMajorMorphAt = t;
         morph.applied = true;
         morph.patch = guard.patch;
