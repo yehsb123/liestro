@@ -117,3 +117,66 @@ describe("OutputTracker — a watch run reports transitions, not every line", ()
     expect(pass.severity).toBe("info");
   });
 });
+
+/**
+ * Two runners spread one result over several lines, and read a line at a time each of those looks
+ * like a run of its own. Playwright writes what failed and then what passed; Mocha writes what
+ * passed and then what failed. Either way a run that failed was reported as a recovery.
+ */
+describe("a run whose summary takes more than one line", () => {
+  const said = (t: OutputTracker, lines: string[]) => [...lines.map((l) => t.feed(l)), ...t.end()].flatMap((s) => (s ? [s.type] : []));
+  const FAILED = "development.test_failed";
+  const PASSED = "development.test_passed";
+
+  // copied from generateSummaryMessage in playwright 1.62.1
+  const playwrightRed = [
+    "",
+    "Running 6 tests using 1 worker",
+    "",
+    "  1 failed",
+    "    [chromium] › a.spec.ts:3:1 › pays ─────────",
+    "  1 flaky",
+    "    [chromium] › b.spec.ts:9:1 › logs in ──────",
+    "  2 skipped",
+    "  5 passed (3.2s)",
+  ];
+  const playwrightGreen = ["", "Running 6 tests using 1 worker", "", "  6 passed (3.1s)"];
+  const mochaRed = ["", "  3 passing (40ms)", "  1 pending", "  1 failing", "", "  1) cart", "       adds:", "     Error: no", ""];
+  const mochaGreen = ["", "  4 passing (38ms)", ""];
+
+  it("is one failure in Playwright's order, with the recovery left to the next run", () => {
+    const t = new OutputTracker();
+    expect(said(t, playwrightRed)).toEqual([FAILED]);
+    expect(said(t, playwrightRed)).toEqual([]); // still red: nothing changed
+    expect(said(t, playwrightGreen)).toEqual([PASSED]);
+  });
+
+  it("is one failure when the two lines stand next to each other", () => {
+    expect(said(new OutputTracker(), ["1 failed", "5 passed"])).toEqual([FAILED]);
+  });
+
+  it("does not swallow the recovery after a Playwright run in which nothing passed", () => {
+    const t = new OutputTracker();
+    expect(said(t, ["Running 1 test using 1 worker", "", "  1 failed", "    a.spec.ts:3:1 › pays ─────"])).toEqual([FAILED]);
+    expect(said(t, playwrightGreen)).toEqual([PASSED]);
+  });
+
+  it("is one failure in Mocha's order, and still red is still nothing new", () => {
+    const t = new OutputTracker();
+    expect(said(t, mochaRed)).toEqual([FAILED]);
+    expect(said(t, mochaRed)).toEqual([]);
+    expect(said(t, mochaGreen)).toEqual([PASSED]);
+  });
+
+  it("reports a Mocha recovery when the output ends on the passing line", () => {
+    const t = new OutputTracker();
+    said(t, mochaRed);
+    expect(said(t, ["  4 passing (38ms)"])).toEqual([PASSED]);
+  });
+
+  it("loses neither signal when the line that settles a recovery is news itself", () => {
+    const t = new OutputTracker();
+    said(t, mochaRed);
+    expect(said(t, ["  4 passing (38ms)", "Failed to compile."])).toEqual([PASSED, "development.build_failed"]);
+  });
+});

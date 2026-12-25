@@ -48,17 +48,80 @@ export function classifyLine(line: string): Outcome | null {
 
 export type Signal = { type: string; source: Source; severity: Severity; payload: Record<string, unknown> };
 
+/** Playwright's own line for what failed, alone on it. Its titles and its other totals follow. */
+const FAILED_ALONE = /^\s*\d+\s+failed\s*$/;
+const PASSED_ALONE = /^\s*\d+\s+passed\b/;
+/** Mocha's totals, in the order it writes them: passing, then pending, then failing. */
+const PASSING = /^\s*\d+\s+passing\b/;
+const PENDING = /^\s*\d+\s+pending\b/;
+const FAILING = /^\s*\d+\s+failing\b/;
+
 /**
  * Turns a stream of output lines into TRANSITIONS: the runtime hears "tests started failing"
  * and "tests pass again", not every line. Pure state machine.
+ *
+ * Two runners write one result over several lines, so a line is not always a whole result.
+ *
+ * Playwright writes `1 failed`, the indented titles of what failed, and then `5 passed`. The
+ * passed line belongs to the failed one as long as every line between them is indented; a blank
+ * line or one that starts in the first column (`Running 6 tests using 1 worker`) is the next run.
+ *
+ * Mocha writes `3 passing` first and `1 failing` after it, so when the passing line arrives the
+ * result is not known yet. It is held until the next line settles it. Mocha always writes one
+ * more line, and `end()` settles it when the output stops there.
  */
 export class OutputTracker {
   private tests: "failing" | "passing" | null = null;
   private build: "failing" | "passing" | null = null;
+  /** Inside a Playwright summary that already said something failed. */
+  private inFailedSummary = false;
+  /** Mocha said tests pass, and has not said yet whether others fail. */
+  private heldPassing = false;
+  /** One line can settle a held result and be news itself; the second signal waits its turn. */
+  private readonly waiting: Signal[] = [];
 
   feed(line: string): Signal | null {
-    const o = classifyLine(line);
-    if (!o) return null;
+    this.read(line);
+    return this.waiting.shift() ?? null;
+  }
+
+  /** The output is over: whatever was still held or waiting, in order. */
+  end(): Signal[] {
+    this.settlePassing();
+    return this.waiting.splice(0);
+  }
+
+  private read(line: string): void {
+    if (this.heldPassing && !PENDING.test(line)) {
+      if (FAILING.test(line)) this.heldPassing = false; // the same run failed: it never passed
+      else this.settlePassing();
+    }
+    if (this.inFailedSummary) {
+      const sameSummary = PASSED_ALONE.test(line);
+      if (sameSummary || !/^\s+\S/.test(line)) this.inFailedSummary = false;
+      if (sameSummary) return;
+    }
+    if (FAILED_ALONE.test(line)) this.inFailedSummary = true;
+    if (PASSING.test(line)) {
+      this.heldPassing = true;
+      return;
+    }
+    const outcome = classifyLine(line);
+    if (outcome) this.apply(outcome, line);
+  }
+
+  private settlePassing(): void {
+    if (!this.heldPassing) return;
+    this.heldPassing = false;
+    this.apply("test_pass", "");
+  }
+
+  private apply(outcome: Outcome, line: string): void {
+    const signal = this.transition(outcome, line);
+    if (signal) this.waiting.push(signal);
+  }
+
+  private transition(o: Outcome, line: string): Signal | null {
     switch (o) {
       case "build_fail": {
         const n = Number(ERROR_COUNT.exec(line)?.[1] ?? 1);

@@ -365,11 +365,13 @@ async function readWindow(frame: CaptureFrame): Promise<void> {
 function pipeOutput(): void {
   const tracker = new OutputTracker();
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const report = (sig: Signal): void => void send(matterEvent(SESSION, sig.source, sig.type, sig.severity, sig.payload));
   rl.on("line", (line) => {
     process.stdout.write(line + "\n"); // pass-through: your terminal sees exactly what the tool printed
     const sig: Signal | null = tracker.feed(line);
-    if (sig) void send(matterEvent(SESSION, sig.source, sig.type, sig.severity, sig.payload));
+    if (sig) report(sig);
   });
+  rl.on("close", () => tracker.end().forEach(report)); // a result may still be waiting for its next line
   process.stderr.write(`[particle-agent] sensing test/build transitions from stdin (summary lines only)\n`);
 }
 
