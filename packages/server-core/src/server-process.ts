@@ -76,7 +76,7 @@ type Hold = <T extends Worker>(opening: Promise<T>) => Promise<T>;
  * a restart.
  */
 function withoutRepeats(store: SessionStore): SessionStore {
-  const lastRefusal = new Map<string, unknown>();
+  const told = new Map<string, Set<unknown>>();
   return {
     load: (sessionId) => store.load(sessionId),
     listAudit: (sessionId) => store.listAudit(sessionId),
@@ -88,10 +88,10 @@ function withoutRepeats(store: SessionStore): SessionStore {
       const key = JSON.stringify([change.state.session.id, taskId]);
       const refusal = more.length === 0 && record?.kind === "command.refused" && command === "task.start";
       // nothing is lost by not saving it: a refusal changes no more than the number of the last record
-      if (refusal && lastRefusal.get(key) === code) return true;
+      if (refusal && told.get(key)?.has(code)) return true;
       const saved = await store.commit(change);
-      if (saved && refusal) lastRefusal.set(key, code);
-      else if (saved && record?.kind === "task.status_changed") lastRefusal.delete(key);
+      if (saved && refusal) told.set(key, (told.get(key) ?? new Set()).add(code));
+      else if (saved && record?.kind === "task.status_changed") told.delete(key);
       return saved;
     },
   };

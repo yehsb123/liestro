@@ -55,7 +55,7 @@ export class PageSocket {
 }
 
 /** What the runtime would answer right now. */
-export const server: { ui: unknown; approvals: unknown[] } = { ui: bodySaying("server body"), approvals: [] };
+export const server: { ui: unknown; approvals: unknown[]; sim?: Promise<unknown> } = { ui: bodySaying("server body"), approvals: [] };
 
 let root: Root | null = null;
 
@@ -66,12 +66,14 @@ export async function mountWorkspace(search = "", { strict = false } = {}): Prom
   PageSocket.all = [];
   server.ui = bodySaying("server body");
   server.approvals = [];
+  server.sim = undefined;
   localStorage.clear();
   window.history.replaceState(null, "", `/${search}`);
   vi.stubGlobal("WebSocket", PageSocket);
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
+      if (url.includes("/api/sim/") && server.sim) return { ok: true, status: 200, json: () => server.sim };
       const body = url.endsWith("/ui") ? server.ui : url.endsWith("/approvals") ? { approvals: server.approvals } : { sessions: [] };
       return { ok: true, status: 200, json: async () => body };
     }),

@@ -25,7 +25,7 @@ import {
   CapabilityRegistry,
   type ExecutionOutcome,
 } from "@particle/capability-core";
-import { evaluatePlan, canReshape, ApprovalStore, MAX_APPROVALS, type PermissionEvaluation } from "@particle/permission-engine";
+import { evaluatePlan, canReshape, ApprovalStore, MAX_APPROVALS, type PermissionEvaluation, type PermissionItem } from "@particle/permission-engine";
 import {
   applyPatch,
   MorphApplyError,
@@ -436,23 +436,32 @@ export class RuntimeCore {
       // the plan is written by the model, the manifest by whoever registered the capability
       requiredPermissions: this.deps.registry.permissionsOf(c.capabilityId),
     }));
-    const inputById = new Map(decision.capabilityPlan.capabilities.map((c) => [c.capabilityId, c.input]));
     const permission = evaluatePlan(items, this.autonomyLevel, this.granted);
-    const verdictOf = new Map(permission.verdicts.map((v) => [v.capabilityId, v]));
+    // by the item and not by its name: a plan may name one capability twice, with two inputs
+    const planned = new Map(
+      items.map((item, i) => [
+        item as PermissionItem,
+        {
+          input: decision.capabilityPlan.capabilities[i]?.input,
+          missingPermissions: permission.verdicts[i]?.missingPermissions ?? [],
+          nth: items.slice(0, i).filter((other) => other.capabilityId === item.capabilityId).length + 1,
+        },
+      ]),
+    );
     const capabilityRuns = await this.executor.executeMany(
-      permission.authorized.map((i) => ({ capabilityId: i.capabilityId, input: inputById.get(i.capabilityId) })),
+      permission.authorized.map((i) => ({ capabilityId: i.capabilityId, input: planned.get(i)?.input })),
       { sessionId: event.sessionId, worldState: s.world, now: this.deps.clock.iso() },
     );
 
     // Risky capabilities do not auto-run — create an approval request a human must decide on.
     const pendingApprovals: ApprovalRequest[] = [];
     for (const item of permission.needsApproval) {
-      const id = `appr-${event.sessionId}-${decision.id}-${item.capabilityId}`;
+      const { input, missingPermissions = [], nth = 1 } = planned.get(item) ?? {};
+      const id = `appr-${event.sessionId}-${decision.id}-${item.capabilityId}${nth > 1 ? `-${nth}` : ""}`;
       if (this.approvals.get(id)) continue;
       // A person asked to approve something is owed the actual reason. Blaming the autonomy
       // level for a capability that was stopped by an ungranted permission would be the wrong
       // reason, and the one thing they need to know to decide.
-      const missingPermissions = verdictOf.get(item.capabilityId)?.missingPermissions ?? [];
       const req = this.approvals.create({
         id,
         sessionId: event.sessionId,
@@ -466,7 +475,7 @@ export class RuntimeCore {
             : `${item.risk} capability requires approval at autonomy level ${this.autonomyLevel}`,
         createdAt: this.deps.clock.iso(),
       });
-      this.pendingExecutions.set(id, { capabilityId: item.capabilityId, input: inputById.get(item.capabilityId), sessionId: event.sessionId });
+      this.pendingExecutions.set(id, { capabilityId: item.capabilityId, input, sessionId: event.sessionId });
       // The approval store forgets answered questions at its ceiling. A plan still waiting on one
       // that is gone can never run again, so it goes with it rather than sitting here holding its
       // input for the life of the process.
@@ -514,6 +523,7 @@ export class RuntimeCore {
     let patternSuggestions: PatternCandidate[] = [];
 
     if (desired && !canReshape(this.autonomyLevel)) {
+      if (intent === "restore_normal") s.owesRestore = true;
       morph.guardReasonCodes.push("autonomy_below_adaptive");
       morph.dropped = desired.operations.map((op) => `${op.op}:autonomy_below_adaptive`);
       audit.push(

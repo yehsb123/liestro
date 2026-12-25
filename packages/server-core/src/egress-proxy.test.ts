@@ -156,6 +156,14 @@ describe("the egress proxy", () => {
     await until("the proxy has let go", async () => (await connections()) === 0, 3_000);
   });
 
+  it("does not keep one it refused either", async () => {
+    const { proxy, socket } = await tunnel(1, { allowHalfOpen: true }, { allows: async () => false, lingerMs: 50 });
+    socket.resume();
+    await new Promise<void>((done) => socket.once("end", done));
+    const connections = () => new Promise<number>((done) => proxy.server.getConnections((_error, count) => done(count)));
+    await until("the proxy has let go", async () => (await connections()) === 0, 3_000);
+  });
+
   it("dials nobody for a private address", async () => {
     const { status, socket, dialled, seen } = await ask("example.com:443", ["192.168.0.1"], 1);
     expect(status).toBe(403);

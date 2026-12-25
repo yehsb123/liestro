@@ -9,6 +9,7 @@
  * runtime, the restore, this page's own senses, the settings, and each surface the rail shows.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canReshape } from "@particle/permission-engine";
 import type { ApprovalRequest, AttentionState, AutonomyLevel, MatterEvent, UIAction, UIBlueprint } from "@particle/contracts";
 import { createRuntimeCore, replay, type IngestResult, type RuntimeCore } from "@particle/runtime-core";
 import { Render, RendererProvider, text as displayText } from "./Renderer";
@@ -67,6 +68,7 @@ export function Workspace() {
   const owedCatchUp = useRef(false);
   const importedPrefs = useRef<{ preferences?: { key: string; weight: number }[]; patterns?: { key: string; count: number; firstSeen: string; lastSeen: string; suggested: boolean }[] } | null>(null);
   const [events, setEvents] = useState<MatterEvent[]>([]);
+  const levels = useRef(new Map<string, AutonomyLevel>());
   const [morphs, setMorphs] = useState<MorphStep[]>([]);
   const [held, setHeld] = useState<HeldMorph | null>(null);
   const heldRef = useRef<typeof held>(null);
@@ -102,6 +104,8 @@ export function Workspace() {
     setApprovals,
     setBlueprint,
     setCanUndo,
+    setCanRedo,
+    setAutonomy,
     setPresence,
     setDebug,
     setPatternSugs,
@@ -189,6 +193,7 @@ export function Workspace() {
         try { localStorage.setItem(EVENTS_KEY, JSON.stringify(next.slice(-500))); } catch {} // bounded log
         return next;
       });
+      levels.current.set(event.id, core.current.getAutonomyLevel()); // a level is not an event, and replay needs it
       const res = await core.current.ingest(event, attention);
       applyResult(res);
       if (client.current) {
@@ -267,10 +272,12 @@ export function Workspace() {
         .emit({ id: `u${++counter.current}-${Date.now()}`, sessionId: SESSION, timestamp: nowIso(), source: "user", type: "user.action", severity: "debug", payload: { key: spec.key } })
         .catch(() => null)
         .then((r) => {
+          if (client.current !== c) return null; // answered to a body that has gone back to local
           if (r?.learned) setLearned(r.learned);
           return c.emitSim(spec.key);
         })
         .then((resp) => {
+        if (client.current !== c) return;
         if (resp?.pendingApprovals) addApprovals(resp.pendingApprovals);
         if (resp?.deliberated && resp.morph && !resp.morph.applied && resp.morph.guardReasonCodes.length) {
           setHeld({ codes: resp.morph.guardReasonCodes, at: Date.now(), retryMs: resp.retryAfterMs });
@@ -282,6 +289,7 @@ export function Workspace() {
         if (resp?.learned) setLearned(resp.learned);
       })
         .catch((err) => {
+          if (client.current !== c) return;
           pushLog(`event not sent — ${whyNot(err)}`, "blocked");
           setPresence("observing");
         });
@@ -419,17 +427,30 @@ export function Workspace() {
   const replayVerify = useCallback(async () => {
     if (events.length === 0) return setReplayResult("none");
     // event-sourced clock + the preferences that were in force when this session was restored
-    const { core: fresh } = await replay(events, undefined, { memory: importedPrefs.current, autonomyLevel: core.current.getAutonomyLevel() });
+    const { core: fresh } = await replay(events, undefined, { memory: importedPrefs.current, autonomyLevel: (e) => levels.current.get(e.id) });
     const same = JSON.stringify(fresh.getBlueprint(SESSION).root) === JSON.stringify(core.current.getBlueprint(SESSION).root);
     setReplayResult(same ? "identical" : "differs");
     pushLog(same ? "replay ✓ deterministic" : "replay differs (undo/approval not events)", same ? "morph" : "note");
   }, [events, pushLog]);
 
   const onAutonomyChange = (n: AutonomyLevel) => {
+    const before = autonomy;
     setAutonomy(n);
-    core.current.setAutonomyLevel(n);
-    if (mode === "connected" && client.current) {
-      void client.current.setAutonomy(n).catch((err) => pushLog(`autonomy not taken by the runtime — ${whyNot(err)}`, "blocked"));
+    // each runtime has a level of its own, and the one in charge is the one being told
+    const c = client.current;
+    if (mode === "connected" && c) {
+      void c.setAutonomy(n).catch((err) => {
+        pushLog(`autonomy not taken by the runtime — ${whyNot(err)}`, "blocked");
+        if (client.current === c) setAutonomy(before);
+      });
+    } else {
+      core.current.setAutonomyLevel(n);
+      if (!canReshape(before) && canReshape(n) && !reconcileTimer.current) {
+        reconcileTimer.current = setTimeout(() => {
+          reconcileTimer.current = null;
+          void ingestRef.current({ id: `reconcile${Date.now()}`, sessionId: SESSION, timestamp: nowIso(), source: "system", type: "runtime.reconcile", severity: "debug", payload: { reason: "autonomy_raised" } });
+        }, 400);
+      }
     }
     pushLog(`autonomy level → L${n}${mode === "connected" ? " (server)" : ""}`, "note");
   };

@@ -9,7 +9,7 @@
  * its own state; this hook is what writes into it on the runtime's behalf.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { ApprovalRequest, SessionSummary, UIBlueprint } from "@particle/contracts";
+import type { ApprovalRequest, AutonomyLevel, SessionSummary, UIBlueprint } from "@particle/contracts";
 import type { RuntimeCore } from "@particle/runtime-core";
 import type { DebugState } from "../DeveloperInspector";
 import { RuntimeClient, type ServerMessage } from "../../lib/runtimeClient";
@@ -24,6 +24,8 @@ export type ConnectionBody = {
   setApprovals: React.Dispatch<React.SetStateAction<ApprovalRequest[]>>;
   setBlueprint: React.Dispatch<React.SetStateAction<UIBlueprint>>;
   setCanUndo: React.Dispatch<React.SetStateAction<boolean>>;
+  setCanRedo: React.Dispatch<React.SetStateAction<boolean>>;
+  setAutonomy: React.Dispatch<React.SetStateAction<AutonomyLevel>>;
   setPresence: React.Dispatch<React.SetStateAction<Presence>>;
   setDebug: React.Dispatch<React.SetStateAction<DebugState>>;
   setPatternSugs: React.Dispatch<React.SetStateAction<Suggestion[]>>;
@@ -31,7 +33,7 @@ export type ConnectionBody = {
 };
 
 export function useRuntimeConnection(body: ConnectionBody) {
-  const { core, pushLog, addApprovals, setApprovals, setBlueprint, setCanUndo, setPresence, setDebug, setPatternSugs, setLearned } = body;
+  const { core, pushLog, addApprovals, setApprovals, setBlueprint, setCanUndo, setCanRedo, setAutonomy, setPresence, setDebug, setPatternSugs, setLearned } = body;
   const [mode, setMode] = useState<"local" | "connected">("local");
   const [connected, setConnected] = useState(false);
   const [otherSessions, setOtherSessions] = useState<SessionSummary[]>([]);
@@ -53,6 +55,7 @@ export function useRuntimeConnection(body: ConnectionBody) {
         setTimeout(() => setPresence("observing"), 600);
       } else if (m.kind === "world_state_changed") {
         setDebug((d) => ({ ...d, worldState: m.worldState }));
+        setAutonomy(m.worldState.autonomy.level);
       } else if (m.kind === "ai_presence_changed") {
         setPresence(m.state);
       } else if (m.kind === "pattern_suggestions") {
@@ -71,7 +74,7 @@ export function useRuntimeConnection(body: ConnectionBody) {
         pushLog(`approval ${m.decision} (server)`, m.decision === "approved" ? "morph" : "note");
       }
     },
-    [pushLog, addApprovals, setApprovals, setBlueprint, setCanUndo, setPresence, setDebug, setPatternSugs, setLearned],
+    [pushLog, addApprovals, setApprovals, setBlueprint, setCanUndo, setAutonomy, setPresence, setDebug, setPatternSugs, setLearned],
   );
 
   /**
@@ -122,7 +125,9 @@ export function useRuntimeConnection(body: ConnectionBody) {
         const c = new RuntimeClient(SESSION);
         client.current?.disconnect(); // never leave one open with nothing pointing at it
         client.current = c;
-        let missed = false; // the socket has been down, or the runtime has not been read yet
+        // What happens between the first read and the socket coming up reaches nobody, so the
+        // first time it opens counts as coming back too.
+        let missed = true;
         c.connect(handleServerMessage, (open) => {
           setConnected(open);
           if (!open) missed = true;
@@ -132,13 +137,17 @@ export function useRuntimeConnection(body: ConnectionBody) {
           }
         });
         setMode("connected"); // committed before the await: nothing below changes it
-        if (!(await readServer(c))) missed = true;
+        await readServer(c);
       } else {
         client.current?.disconnect();
         client.current = null;
         setConnected(false);
         setMode("local");
         setBlueprint(core.current.getBlueprint(SESSION));
+        setCanUndo(core.current.canUndo(SESSION));
+        setCanRedo(core.current.canRedo(SESSION));
+        setAutonomy(core.current.getAutonomyLevel());
+        setPresence((p) => (p === "evaluating" ? "observing" : p)); // the server's verdict will not be drawn
         // the core still holds these questions, and nothing else would ever show them again
         setApprovals(core.current.approvalsFor(SESSION).filter((a) => a.status === "pending"));
         pushLog("switched to local runtime", "note");
@@ -146,7 +155,7 @@ export function useRuntimeConnection(body: ConnectionBody) {
     } finally {
       if (switching.current === turn) switching.current = null; // a remount may have started its own
     }
-  }, [mode, handleServerMessage, readServer, pushLog, core, setApprovals, setBlueprint]);
+  }, [mode, handleServerMessage, readServer, pushLog, core, setApprovals, setBlueprint, setCanUndo, setCanRedo, setAutonomy, setPresence]);
 
   // Multi-session view: while connected, poll the runtime's shape-level session summaries.
   useEffect(() => {

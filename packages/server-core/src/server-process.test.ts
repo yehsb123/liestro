@@ -260,6 +260,11 @@ describe("a running server", () => {
     release?.();
     await server.run("s", "page");
     await server.run("s", "page");
+    // two tasks that wait for one browser take turns at being the one that finds it busy
+    const again = locks.tryHold("s", "browser");
+    await server.run("s", "page");
+    again?.();
+    await server.run("s", "page");
     const codes = (await world.store.listAudit("s")).filter((r) => r.kind === "command.refused").map((r) => r.detail.code);
     expect(codes).toEqual(["resource_busy", "sandbox_unavailable"]);
   });

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createRuntimeCore } from "./factory";
+import { replay } from "./replay";
 import { findById } from "@particle/ui-protocol";
 import type { AutonomyLevel, MatterEvent } from "@particle/contracts";
 
@@ -45,6 +46,13 @@ describe("below the adaptive level the body is not reshaped", () => {
     expect(rec.morph.applied).toBe(false);
     expect(findById(core.getBlueprint("s").root, "incident")).toBeDefined();
     expect(core.undo("s")).not.toBeNull(); // asked for by a person, so it is still theirs to take back
+  });
+
+  it("comes out the same in a replay that knows the level each event met", async () => {
+    const events = [ev("e1"), ev("e2", "development.server_recovered", "info")];
+    const level = (e: MatterEvent): AutonomyLevel => (e.id === "e1" ? 2 : 1);
+    const { core } = await replay(events, makeClock(), { autonomyLevel: level });
+    expect(findById(core.getBlueprint("s").root, "incident")).toBeDefined();
   });
 
   it("writes nothing down when there was no change to hold", async () => {

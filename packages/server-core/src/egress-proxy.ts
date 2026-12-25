@@ -145,7 +145,10 @@ export function createEgressProxy(options: SessionEgress): EgressProxy {
     open.add(client);
     client.on("close", () => open.delete(client));
     client.on("error", () => client.destroy());
-    const refuse = (status: string) => void client.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+    const refuse = (status: string) => {
+      client.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+      endGently(client as Socket, lingerMs); // a plain server's connections are sockets
+    };
 
     decideOnRecord(req.url ?? "", options, allows).then(
       (decision) => {
@@ -165,7 +168,7 @@ export function createEgressProxy(options: SessionEgress): EgressProxy {
         upstream.on("error", () => upstream.destroy());
         upstream.on("close", () => {
           open.delete(upstream);
-          if (connected) endGently(client as Socket, lingerMs); // a plain server's connections are sockets
+          if (connected) endGently(client as Socket, lingerMs);
           else refuse("502 Bad Gateway");
         });
         client.on("close", () => upstream.destroy());

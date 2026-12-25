@@ -42,6 +42,15 @@ async function ready() {
   return { store, send, submit, status };
 }
 
+describe("a stranger who asks many times at once", () => {
+  it("hears the same as from a session that is not there", async () => {
+    const { store } = await ready();
+    const stranger: Actor = { kind: "user", id: "stranger" };
+    const answers = await Promise.all(Array.from({ length: 30 }, () => dispatch(store, "s", { type: "session.pause" }, { now, actor: stranger })));
+    expect(new Set(answers.map((a) => (a.ok ? "ok" : a.code)))).toEqual(new Set(["not_owner"]));
+  });
+});
+
 describe("running a task", () => {
   it("never reaches the executor without an approval", async () => {
     const { store, send, submit, status } = await ready();
