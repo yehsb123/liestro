@@ -174,6 +174,31 @@ describe("a run whose summary takes more than one line", () => {
     expect(said(t, ["  4 passing (38ms)"])).toEqual([PASSED]);
   });
 
+  it("is a failure when a file could not be loaded and every test that ran passed", () => {
+    // copied from vitest 2.1.9, which left with exit code 1, and jest's way of writing the same
+    const vitestRed = [" FAIL  bad.test.ts [ bad.test.ts ]", "", " Test Files  1 failed | 1 passed (2)", "      Tests  1 passed (1)", "   Duration  1.2s"];
+    const jestRed = ["Test Suites: 1 failed, 1 passed, 2 total", "Tests:       1 passed, 1 total"];
+    for (const red of [vitestRed, jestRed]) {
+      const t = new OutputTracker();
+      expect(said(t, red)).toEqual([FAILED]);
+      expect(said(t, [" Test Files  2 passed (2)", "      Tests  2 passed (2)"])).toEqual([PASSED]);
+    }
+  });
+
+  it("is no recovery when a Playwright run was cut short", () => {
+    const t = new OutputTracker();
+    said(t, playwrightRed);
+    expect(said(t, ["  1 interrupted", "    [chromium] › a.spec.ts:3:1 › pays ─────", "  5 passed (3.2s)"])).toEqual([]);
+  });
+
+  it("is a failure when Playwright adds an error outside any test", () => {
+    const red = ["  5 passed (3.2s)", "  1 error was not a part of any test, see above for details"];
+    const t = new OutputTracker();
+    expect(said(t, red)).toEqual([FAILED]);
+    expect(said(t, red)).toEqual([]);
+    expect(said(t, playwrightGreen)).toEqual([PASSED]);
+  });
+
   it("loses neither signal when the line that settles a recovery is news itself", () => {
     const t = new OutputTracker();
     said(t, mochaRed);

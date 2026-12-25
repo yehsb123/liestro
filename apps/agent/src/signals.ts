@@ -19,6 +19,10 @@ export type Outcome = "test_fail" | "test_pass" | "build_fail" | "build_ok";
 
 const FAILED_COUNT = /(\d+)\s+(?:failed|failing)\b/i;
 const ERROR_COUNT = /Found\s+(\d+)\s+errors?/i;
+/** vitest and jest count files on one line and tests on the next. A file that cannot be loaded has no tests to count. */
+const FILES_FAILED = /^\s*Test (?:Files|Suites):?\s+\d+\s+failed\b/;
+/** Playwright's last line when a global setup or teardown broke, after a total in which nothing did. */
+const OUTSIDE_ANY_TEST = /^\s*\d+ errors? (?:was|were) not a part of any test\b/;
 
 /**
  * Classify one line of tool output. Summary lines only — vitest/jest/mocha/playwright totals,
@@ -36,6 +40,8 @@ export function classifyLine(line: string): Outcome | null {
   // "3 failed login attempts", and neither is a test run changing state.
   if (
     /\bTests?:?\s+\d+\s+failed/i.test(l) ||
+    FILES_FAILED.test(l) ||
+    OUTSIDE_ANY_TEST.test(l) ||
     /^\s*FAIL\b/.test(l) ||
     /^\s*\d+\s+failing\b/.test(l) ||
     /^\s*\d+\s+failed\b/.test(l)
@@ -48,11 +54,14 @@ export function classifyLine(line: string): Outcome | null {
 
 export type Signal = { type: string; source: Source; severity: Severity; payload: Record<string, unknown> };
 
-/** Playwright's own line for what failed, alone on it. Its titles and its other totals follow. */
-const FAILED_ALONE = /^\s*\d+\s+failed\s*$/;
+/** Playwright's own line for what failed or was cut short, alone on it. Its titles and its other totals follow. */
+const FAILED_ALONE = /^\s*\d+\s+(?:failed|interrupted)\s*$/;
+const TESTS_PASSED = /^\s*Tests:?\s+\d+\s+passed\b/;
 const PASSED_ALONE = /^\s*\d+\s+passed\b/;
 /** Mocha's totals, in the order it writes them: passing, then pending, then failing. */
 const PASSING = /^\s*\d+\s+passing\b/;
+/** Playwright's total, told by the time after it. An error outside any test may follow. */
+const PASSED_TIMED = /^\s*\d+\s+passed\s+\(/;
 const PENDING = /^\s*\d+\s+pending\b/;
 const FAILING = /^\s*\d+\s+failing\b/;
 
@@ -60,7 +69,9 @@ const FAILING = /^\s*\d+\s+failing\b/;
  * Turns a stream of output lines into TRANSITIONS: the runtime hears "tests started failing"
  * and "tests pass again", not every line. Pure state machine.
  *
- * Two runners write one result over several lines, so a line is not always a whole result.
+ * Runners write one result over several lines, so a line is not always a whole result.
+ *
+ * vitest and jest write `Test Files 1 failed` and then `Tests 5 passed` when a file did not load.
  *
  * Playwright writes `1 failed`, the indented titles of what failed, and then `5 passed`. The
  * passed line belongs to the failed one as long as every line between them is indented; a blank
@@ -68,14 +79,17 @@ const FAILING = /^\s*\d+\s+failing\b/;
  *
  * Mocha writes `3 passing` first and `1 failing` after it, so when the passing line arrives the
  * result is not known yet. It is held until the next line settles it. Mocha always writes one
- * more line, and `end()` settles it when the output stops there.
+ * more line, and `end()` settles it when the output stops there. Playwright's `5 passed (3.2s)`
+ * is held the same way, for the line about errors outside any test.
  */
 export class OutputTracker {
   private tests: "failing" | "passing" | null = null;
   private build: "failing" | "passing" | null = null;
   /** Inside a Playwright summary that already said something failed. */
   private inFailedSummary = false;
-  /** Mocha said tests pass, and has not said yet whether others fail. */
+  /** The line before said that whole files failed. */
+  private filesFailed = false;
+  /** Mocha or Playwright said tests pass, and has not said yet whether something else failed. */
   private heldPassing = false;
   /** One line can settle a held result and be news itself; the second signal waits its turn. */
   private readonly waiting: Signal[] = [];
@@ -93,7 +107,7 @@ export class OutputTracker {
 
   private read(line: string): void {
     if (this.heldPassing && !PENDING.test(line)) {
-      if (FAILING.test(line)) this.heldPassing = false; // the same run failed: it never passed
+      if (FAILING.test(line) || OUTSIDE_ANY_TEST.test(line)) this.heldPassing = false; // the same run failed: it never passed
       else this.settlePassing();
     }
     if (this.inFailedSummary) {
@@ -101,8 +115,11 @@ export class OutputTracker {
       if (sameSummary || !/^\s+\S/.test(line)) this.inFailedSummary = false;
       if (sameSummary) return;
     }
+    const sameRun = this.filesFailed && TESTS_PASSED.test(line);
+    this.filesFailed = FILES_FAILED.test(line);
+    if (sameRun) return;
     if (FAILED_ALONE.test(line)) this.inFailedSummary = true;
-    if (PASSING.test(line)) {
+    if (PASSING.test(line) || PASSED_TIMED.test(line)) {
       this.heldPassing = true;
       return;
     }
@@ -172,7 +189,8 @@ export class OutputTracker {
 const BROWSER_APPS = new Set([
   "chrome", "msedge", "brave", "chromium", "vivaldi", "opera", "whale", "arc", "thorium", "duckduckgo",
   "firefox", "librewolf", "waterfox", "zen", "floorp", "palemoon", "seamonkey", "mullvadbrowser",
-  "iexplore", "microsoftedge",
+  "iexplore", "microsoftedge", "aside", "comet", "maxthon",
+  "browser", // Yandex's
 ]);
 
 /** What this sensor will say about the window in front: which program, and what the window is called. */

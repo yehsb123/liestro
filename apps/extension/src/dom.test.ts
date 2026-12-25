@@ -174,6 +174,14 @@ describe("what a page the person has filled in gives up", () => {
     expect(payload).not.toContain("출장 일정 정리");
   });
 
+  it("sends no value out of something that acts as a button and holds one", () => {
+    const doc = page(
+      `<button role="combobox"><span>우울증</span></button>
+       <div role="button"><span>메모</span><textarea>내가 적은 비밀 메모</textarea></div>`,
+    );
+    expect(pageShape(readPage(doc)).actions).toBe("메모");
+  });
+
   /** A button's `value` is the caption the page wrote, which is why that one read is allowed. */
   it("still takes the caption off a button that has no text of its own", () => {
     const doc = page(`<input type="submit" value="결제하기"><button>취소</button>`);

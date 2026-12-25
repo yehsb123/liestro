@@ -40,7 +40,7 @@ export function labelOf(el: Element): string {
   if (aria) return aria;
   const id = el.getAttribute("id");
   const tied = id ? el.ownerDocument.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
-  return labelWords(tied) || labelWords(el.closest("label")) || el.getAttribute("placeholder") || "";
+  return wordsOf(tied) || wordsOf(el.closest("label")) || el.getAttribute("placeholder") || "";
 }
 
 /** Everything a person puts a value into, whether or not it is a form control. */
@@ -51,7 +51,7 @@ const HOLDS_A_VALUE = [
 ].join(", ");
 
 /**
- * The words of a label, without the boxes inside it.
+ * The words of a label or a button, without the boxes inside it.
  *
  * `textContent` on a `<label>` takes every text node beneath it, and beneath it may be the box
  * itself: what sits inside a `<textarea>` is what the person saved the last time they filled the
@@ -63,9 +63,9 @@ const HOLDS_A_VALUE = [
  * tied by `for` can wrap its box too. This is where the layer's promise that it reads no value is
  * actually kept for a label.
  */
-function labelWords(label: Element | null): string {
-  if (!label) return "";
-  const copy = label.cloneNode(true) as Element;
+function wordsOf(el: Element | null): string {
+  if (!el) return "";
+  const copy = el.cloneNode(true) as Element;
   for (const control of Array.from(copy.querySelectorAll(HOLDS_A_VALUE))) control.remove();
   return textOf(copy);
 }
@@ -80,7 +80,7 @@ function labelWords(label: Element | null): string {
  * value out of this whole layer.
  */
 export function actionName(el: Element): string {
-  return el.getAttribute("aria-label") || textOf(el) || el.getAttribute("value") || "";
+  return el.getAttribute("aria-label") || wordsOf(el) || el.getAttribute("value") || "";
 }
 
 /** The first `SCAN_LIMIT` of these a person can see, described. Sight first, then the bound. */
@@ -109,6 +109,7 @@ export function readPage(doc: Document): { title: string; headings: string[]; fi
       // a box that can hold a secret is not labelled at all: its name is never read, only counted
       return isSecretField(box) ? box : { ...box, label: labelOf(el) };
     }),
-    actions: take(doc, "button, [role=button], input[type=submit], input[type=button]", actionName),
+    // a button that opens a list of choices shows the one somebody picked, so its words are a value
+    actions: take(doc, ["button", "[role=button]", "input[type=submit]", "input[type=button]"].map((b) => `${b}:not([role=combobox])`).join(", "), actionName),
   };
 }
