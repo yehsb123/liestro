@@ -37,7 +37,7 @@ export function useRuntimeConnection(body: ConnectionBody) {
   const [otherSessions, setOtherSessions] = useState<SessionSummary[]>([]);
   const client = useRef<RuntimeClient | null>(null);
   /** Whether a runtime switch is already in flight; see toggleMode. */
-  const switching = useRef(false);
+  const switching = useRef<object | null>(null);
 
   const handleServerMessage = useCallback(
     (m: ServerMessage) => {
@@ -74,10 +74,10 @@ export function useRuntimeConnection(body: ConnectionBody) {
     // One switch at a time. `mode` is state, and the switch awaits the runtime's first answer
     // before it is written, so a second entry in that window still read "local", built a second
     // client over the first and left the first socket with nobody holding a handle to close it —
-    // two sockets pushing patches into one body. It takes no user: the embedded body calls this
-    // from an effect, and React's strict mode runs a mount effect twice.
+    // two sockets pushing patches into one body.
     if (switching.current) return;
-    switching.current = true;
+    const turn = {};
+    switching.current = turn;
     try {
       // approvals/audit are per-runtime; clear cross-mode state when switching runtimes.
       setApprovals([]);
@@ -96,6 +96,7 @@ export function useRuntimeConnection(body: ConnectionBody) {
           if (fromServer) setBlueprint(fromServer);
           else pushLog("runtime answered with a body this build cannot read", "blocked");
         } catch (err) {
+          if (client.current !== c) return;
           pushLog(`could not reach runtime server (pnpm runtime) — ${whyNot(err)}`, "blocked");
         }
       } else {
@@ -109,7 +110,7 @@ export function useRuntimeConnection(body: ConnectionBody) {
         pushLog("switched to local runtime", "note");
       }
     } finally {
-      switching.current = false;
+      if (switching.current === turn) switching.current = null; // a remount may have started its own
     }
   }, [mode, handleServerMessage, pushLog, core, setApprovals, setBlueprint]);
 
@@ -138,6 +139,14 @@ export function useRuntimeConnection(body: ConnectionBody) {
   toggleModeRef.current = toggleMode;
   useEffect(() => {
     if (AUTO_CONNECT) void toggleModeRef.current();
+    // Strict mode mounts, unmounts and mounts again before the first switch is answered. What is
+    // closed here has to stop counting as a switch in flight, or the second mount is turned away
+    // and the body says "server" with no socket behind it.
+    return () => {
+      client.current?.disconnect();
+      client.current = null;
+      switching.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

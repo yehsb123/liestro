@@ -307,16 +307,24 @@ export class RuntimeClient {
   private open(): void {
     const ws = new WebSocket(this.wsUrl);
     this.ws = ws;
+    // A socket reports its own close a moment after it is let go of. By then the body may be on
+    // another client, and a late "closed" would mark that one down.
+    const current = () => this.ws === ws;
     ws.onopen = () => {
+      if (!current()) return;
       this.attempts = 0;
       this.onStatusCb?.(true);
     };
     ws.onclose = () => {
+      if (!current()) return;
       this.onStatusCb?.(false);
       this.scheduleReconnect();
     };
-    ws.onerror = () => this.onStatusCb?.(false);
+    ws.onerror = () => {
+      if (current()) this.onStatusCb?.(false);
+    };
     ws.onmessage = (ev) => {
+      if (!current()) return;
       try {
         const message = parseServerMessage(JSON.parse(ev.data as string), this.sessionId);
         if (message) this.onMessageCb?.(message);

@@ -421,10 +421,7 @@ export function Workspace() {
     pushLog(`autonomy level → L${n}${mode === "connected" ? " (server)" : ""}`, "note");
   };
 
-  // Tear down the WebSocket if the component unmounts while connected (no leaked socket/state).
   useEffect(() => () => {
-    client.current?.disconnect();
-    client.current = null;
     if (reconcileTimer.current) {
       clearTimeout(reconcileTimer.current); // never ingest into an unmounted body
       reconcileTimer.current = null;
