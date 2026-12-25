@@ -292,15 +292,19 @@ async function chat(text) {
   lines.push(el("p", { className: "mine", textContent: text }), reply);
   $("chat").replaceChildren(...lines);
   let failed = "대답이 중간에 끊겼습니다.";
-  await listen(await request("POST", here("/chat"), { messages: said.slice(-50) }), (type, event) => {
-    if (type === "token") reply.textContent += event.text;
-    if (type === "done") failed = "";
-    if (type === "refused") failed = WHY[event.code] || "지금은 대화할 수 없습니다.";
-    if (type === "failed") failed = "모델이 대답하지 못했습니다. (" + event.reason + ")";
-  });
-  if (!failed) return void said.push({ role: "assistant", text: reply.textContent.slice(0, 20000) });
-  said.pop();
-  throw new Error(failed);
+  try {
+    await listen(await request("POST", here("/chat"), { messages: said.slice(-50) }), (type, event) => {
+      if (type === "token") reply.textContent += event.text;
+      if (type === "done") failed = "";
+      if (type === "refused") failed = WHY[event.code] || "지금은 대화할 수 없습니다.";
+      if (type === "failed") failed = "모델이 대답하지 못했습니다. (" + event.reason + ")";
+    });
+    if (failed) throw new Error(failed);
+  } catch (error) {
+    said.pop(); // unanswered, so the next question goes without it
+    throw error;
+  }
+  said.push({ role: "assistant", text: reply.textContent.slice(0, 20000) });
 }
 
 $("ask").onsubmit = (event) => {

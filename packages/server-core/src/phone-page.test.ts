@@ -173,4 +173,17 @@ describe("what is said in a session", () => {
     await page.choose("one");
     expect(page.chat()).toEqual(["slow question", "late answer"]);
   });
+
+  it("leaves out what never reached the server from the next question", async () => {
+    let down = true;
+    const page = await openPage((request) => {
+      if (!request.endsWith("/chat")) return undefined;
+      return down ? { status: 503, body: { code: "check_failed" } } : { body: events({ type: "done" }) };
+    }, "good");
+    await page.submit("ask", { text: "lost" });
+    down = false;
+    await page.submit("ask", { text: "again" });
+    const sent = page.asked.filter((a) => a.request.endsWith("/chat")).map((a) => a.body.messages);
+    expect(sent[1]).toEqual([{ role: "user", text: "again" }]);
+  });
 });
