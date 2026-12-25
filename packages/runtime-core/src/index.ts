@@ -19,7 +19,7 @@ import {
   type PresenceState,
   type SignificanceConfig,
 } from "@particle/significance-engine";
-import { DecisionEngine } from "@particle/decision-engine";
+import { DecisionEngine, withoutUnregistered } from "@particle/decision-engine";
 import {
   CapabilityExecutor,
   CapabilityRegistry,
@@ -407,12 +407,17 @@ export class RuntimeCore {
     }
 
     // Deliberation → structured decision
-    const { decision, route, providerId, usedFallback } = await this.deps.decisionEngine.evaluate({
+    const { decision: decided, route, providerId, usedFallback } = await this.deps.decisionEngine.evaluate({
       event,
       worldState: s.world,
       significance,
     });
+    const { decision, unregistered } = withoutUnregistered(decided, (id) => this.deps.registry.has(id));
     audit.push(this.record(event.sessionId, "decision", { id: decision.id, reasonSummary: decision.reasonSummary, providerId, usedFallback }));
+    // By name only: the input a model wrote for something that does not exist is not worth keeping.
+    if (unregistered.length > 0) {
+      audit.push(this.record(event.sessionId, "capability_unregistered", { decisionId: decision.id, capabilityIds: unregistered }));
+    }
 
     // Permission → capability execution (only authorized, read-only in MVP)
     const items = decision.capabilityPlan.capabilities.map((c) => ({
