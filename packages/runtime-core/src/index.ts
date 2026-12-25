@@ -490,7 +490,7 @@ export class RuntimeCore {
       audit.push(this.record(event.sessionId, "morph_suppressed", { intent, variant: decision.uiPlan?.variant, dismissals, reason: "learned_preference" }));
     }
 
-    let desired = learnedSuppress ? null : planMorph(s.blueprint, intent, decision.id, decision.uiPlan?.variant, recurrence);
+    let desired = learnedSuppress ? null : planMorph(s.blueprint, intent, decision.id, decision.uiPlan?.variant, recurrence, s.world.activeProblems);
     // Feedback into the body: capability outputs resolve declared data bindings (spec §5),
     // so the morphed workspace shows LIVE diagnostics, not placeholder content.
     if (desired) {
