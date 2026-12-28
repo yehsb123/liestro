@@ -1,6 +1,7 @@
 # ADR 0023: Screen runs, the judge, and the place for Skydive
 
-- Status: The code is written, not yet run (see `docs/STATUS.md`). Skydive is not connected
+- Status: Run for the first time on 2026-12-28, with a stand-in for the model (see `docs/STATUS.md`). Skydive is
+  not connected
 - Date: 2026-12-25
 
 The request named three things: a judge contract, `ScreenRuns`, and preparing for Skydive. No earlier document

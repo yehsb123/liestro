@@ -47,20 +47,20 @@ To use a real model, copy `.env.example` to `.env` and fill in a key such as `AN
 
 ## Status
 
-As of 25 December 2026.
+As of 28 December 2026.
 
 | Feature | Status |
 |---|---|
 | Reshaping the workspace, undo, a record of decisions | Available |
 | Sensing work through the browser extension | Available. Each layer has its own consent |
 | Desktop agent, screen capture, a model reading the picture | Available. All of them are off until you turn them on |
-| Personal server and isolated tasks | In development. The server and 17 isolation tests have run in Docker |
+| Personal server and isolated tasks | In development. The server runs in Docker and the isolation tests pass there |
 | Giving work and approving it from a phone | In development. Not tried on a real phone yet |
 | Exporting and erasing all of your data | In development. Tried from desktop Chrome against a server in Docker |
 | Server browser | In development. A real Chromium has opened and read pages |
 | Signing in to Gmail | In development. Not tried with a real Google account yet |
 | Virtual desktop | In development. The server makes the picture; what sends it to a phone is missing, so it cannot be watched yet |
-| Coding agent | In development. Writes files, checks their syntax and runs them in an isolated worker without a network or credentials. Every run needs your approval |
+| Coding agent | In development. Writes files, checks their syntax and runs them in an isolated worker without a network or credentials. Every run needs your approval. Not tried with a real model yet |
 | Working towards a goal in the browser | In development. You have each page judged and approve each action. Not tried with a real model yet |
 | Small web apps (Spaces) | In development. Pages without scripts |
 | Access over Tailscale | In development. The [setup guide (Korean)](docs/TAILSCALE.md) is written, but not tried in a real tailnet |

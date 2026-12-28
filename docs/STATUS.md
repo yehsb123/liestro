@@ -9,6 +9,19 @@ the code again. Run with Docker Desktop on Windows 11:
 
 - A WebRTC library can connect here: `scripts/webrtc-loopback-test.mjs` with `werift@0.29.4` opens a data channel and
   passes a message in `node:22-bookworm-slim`. The library is still not a dependency, and no adapter is written.
+- Code a model wrote ran in a real worker (`pnpm test:docker --isolation`): no network, no credentials, no file of the
+  host. The 14 failures recorded below came from the machine they ran on.
+- On the phone page in desktop Chrome, with a stand-in for the model that gives fixed answers: a coding run that
+  fails, is repaired and ends with exit code 0, and a screen run that opens example.com, follows its link after an
+  approval that names the link, and ends on a quote from the page.
+- Held against ADR 0021 to 0024, the code differed in these places, and each has a test now: a judge could propose
+  to fill in a password, a button was pressed after its words had changed, a run came back after everything was
+  erased, an address refused by the list stayed closed after it was added, and a card said that code runs before
+  anybody had approved it. The filter for system calls refuses vsock, which no network namespace holds back.
+- A cancelled code run no longer closes its folder for the session. That is an exception to ADR 0008, see ADR 0024.
+  The folder is free as soon as the worker is known to be gone, where it was held for five minutes before.
+
+Not tried: a real model, a real phone, a real tailnet, and vsock on a machine where it is open.
 
 ## Docker verified for the first time, and the review fixes (2026-12-25)
 

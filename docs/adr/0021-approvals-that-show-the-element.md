@@ -1,6 +1,6 @@
 # ADR 0021: Approvals that show the element, and ids that hold it
 
-- Status: The code is written, not yet run (see `docs/STATUS.md`)
+- Status: Run for the first time on 2026-12-28 (see `docs/STATUS.md`)
 - Date: 2026-12-25
 - Changes: the element ids of ADR 0017
 
