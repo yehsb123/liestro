@@ -7,6 +7,8 @@ import {
   BwrapSandboxHost,
   ChatModelConfig,
   ChromiumHost,
+  CodingRun,
+  CodingRuns,
   DeletionLedgers,
   DesktopSharing,
   DeviceKeyRecord,
@@ -21,7 +23,9 @@ import {
   GoogleSignIn,
   JsonFiles,
   KeptBrowsers,
+  MockCoder,
   MockPlanner,
+  ModelCoder,
   ModelPlanner,
   OutputFiles,
   OwnerErasure,
@@ -48,6 +52,7 @@ import {
   exportOwner,
   fileTool,
   memoryTool,
+  openDesktops,
   presenceAddress,
   revokeAccess,
   runDueSchedules,
@@ -71,15 +76,16 @@ import {
 import { connect } from "./pg";
 import { PgGrantLedger, PgSessionStore, ensureServerSchema } from "./server-store";
 import { stateFolders } from "./state-folders";
+import { webrtcLibrary } from "./webrtc-library";
 
 /**
  * The server as a process: `pnpm --filter @particle/persistence server`. It puts the parts together
  * and decides nothing. Anything missing or malformed ends it before it touches the database.
  *
  * It listens on two ports of loopback: one for the phone and its API, and one for Spaces, which must
- * never share an origin with it. There is no desktop worker to give it yet. A browser, calls to services
- * outside, and a person's export and erasure need bubblewrap. What it has no worker for is refused and
- * stays in the queue until its approval lapses.
+ * never share an origin with it. A browser, a desktop, calls to services outside, and a person's export and
+ * erasure need bubblewrap, and a desktop needs a WebRTC library as well, see `webrtc-library.ts`. What it has
+ * no worker for is refused and stays in the queue until its approval lapses.
  *
  * An approval needs a device that is unlocked for it, which browsers offer only on https or `localhost`.
  * On any other address it approves nothing. The first device comes in by `LIESTRO_PAIR_OWNER`, for
@@ -322,6 +328,15 @@ async function main(): Promise<void> {
     };
     const browsers = chromium ? await browserHost(chromium) : undefined;
     if (!chromium) say("browser tasks are refused: LIESTRO_CHROMIUM is not set");
+    const desktops = await openDesktops({
+      host: bubblewrap,
+      library: webrtcLibrary,
+      // the server's end of the connection goes through the relay under a name of its own
+      iceServers: () => (relay ? [turnServer(relay, { id: `server:${installationId}` }, clock())] : []),
+    }).catch((error: unknown) => {
+      say(`watching a desktop is refused: ${reasonOf(error)}`);
+      return undefined;
+    });
     const locks = new SurfaceLocks();
     const server = await startServer({
       preference,
@@ -332,6 +347,7 @@ async function main(): Promise<void> {
       ],
       browsers,
       browserSandbox: "bwrap",
+      desktops: desktops?.workers,
       connectors: canCall
         ? { host: connectorHost, saveOutput: shared.saveOutput, tokenFor: google?.tokenFor, sandbox: "bwrap" }
         : undefined,
@@ -345,9 +361,40 @@ async function main(): Promise<void> {
     });
     endings.push(() => server.stop());
 
-    const pump = createTaskPump({ sessions, run: server.run, say });
+    const pump = createTaskPump({
+      sessions,
+      run: async (sessionId, taskId) => {
+        const result = await server.run(sessionId, taskId);
+        void coding.advance(sessionId);
+        return result;
+      },
+      say,
+    });
     endings.push(async () => pump.close());
-    const sharing = new DesktopSharing({ store: sessions, system, clock, locks });
+    const codingStore = new JsonFiles<CodingRun>(folders.coding, CodingRun);
+    const coding = new CodingRuns({
+      store: sessions,
+      runs: codingStore,
+      agentFor,
+      readOutput,
+      clock,
+      submitted: pump.kick,
+      changed: ({ ownerId, sessionId, status }) => {
+        const atWork = status === "planning" || status === "writing" || status === "checking";
+        notices.publish(ownerId, { kind: atWork ? "session_changed" : "task_finished", sessionId });
+      },
+      say,
+    });
+    endings.push(() => coding.close());
+    /** after anything a person did: it may have queued a task, or ended one a coding run waits for */
+    const kick = (sessionId: string) => {
+      pump.kick(sessionId);
+      void coding.advance(sessionId);
+    };
+    // with another sandbox nothing would clear away what is left of a bubblewrap desktop
+    const screens = server.sandbox === "bwrap" ? desktops?.screens : undefined;
+    if (desktops && !screens) say("watching a desktop is refused: it needs bwrap");
+    const sharing = new DesktopSharing({ store: sessions, screens, system, clock, locks });
     endings.push(() => sharing.closeAll());
 
     // with Docker the files are in volumes, where neither of these would find them
@@ -361,6 +408,7 @@ async function main(): Promise<void> {
             erasures: new JsonFiles<PendingErasure>(folders.erasures, PendingErasure),
             devices,
             schedules,
+            coding: codingStore,
             deviceRecords: [pushStore, keyStore],
             egress,
             filesOf: folders.filesOf,
@@ -390,7 +438,8 @@ async function main(): Promise<void> {
       system,
       agentFor,
       clock,
-      kick: pump.kick,
+      kick,
+      coding: { runs: coding, coder: (owner) => (model.provider === "mock" ? new MockCoder() : new ModelCoder(chatModel(owner))) },
       chatModel,
       planner: (owner) => (model.provider === "mock" ? new MockPlanner() : new ModelPlanner(chatModel(owner))),
       schedules,
@@ -430,6 +479,7 @@ async function main(): Promise<void> {
       const failed = () => say("the sweep did not get through, trying again");
       await runDueSchedules({ store: sessions, schedules, agentFor, clock, submitted: pump.kick, say }).catch(failed);
       await sweepSessions({ sessions, system, clock, pump, say }).catch(failed);
+      await coding.advance();
       const left = await erasure?.resume().catch(() => 1);
       if (left) say(`erasures that are not finished, trying again: ${left}`);
       if (!stopping) timer = setTimeout(() => void (sweeping = sweep()), SWEEP_MS);

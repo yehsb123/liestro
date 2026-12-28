@@ -17,6 +17,7 @@ export const DataArea = z.enum([
   "devices",
   "push",
   "schedules",
+  "coding_runs",
   "egress_log",
 ]);
 export type DataArea = z.infer<typeof DataArea>;
@@ -51,5 +52,7 @@ export const DATA_AREAS: Record<DataArea, AreaRule> = {
   push: { owner: "user", writer: "api", zone: "control", backup: false, export: "none" },
   // a restored session is stopped, and nothing can run in one
   schedules: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
+  // the same, and the files a run wrote are in `files`
+  coding_runs: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
   egress_log: { owner: "server", writer: "proxy", zone: "control", backup: false, export: "content" },
 };

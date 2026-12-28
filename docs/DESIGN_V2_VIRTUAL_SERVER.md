@@ -289,8 +289,8 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 장기 기억 파일, 사람·그룹 기억 | 예 | 예 | 예 | `memory-tool.ts`. 같은 사람의 세션끼리 기억을 공유 |
 | 파일·문서 생성과 보관 | 예 | 예 | 예 | `workspace-tools.ts`. 글 파일만 가능 |
 | 서버 브라우저, 로그인 세션 분리 | 일부 | 예 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠. 실제 Chromium으로 페이지 열기, 읽기, 허용하지 않은 주소 차단을 확인했고 로그인은 확인하지 않음 |
-| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 예 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `phone-page.ts`. WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음. Worker가 화면을 만들고 입력을 받는 것까지 확인함 |
-| 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | 파일 쓰기와 문법 검사까지. 코드 실행은 `CLAUDE.md` 규칙 1을 고친 뒤에 가능 |
+| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 예 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `desktop-setup.ts`, `phone-page.ts`. WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음. Worker가 화면을 만들고 입력을 받는 것까지 확인함 |
+| 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | `coding-runs.ts`. 파일 쓰기, 문법 검사, 최대 3회 시도의 상태 관리. 문법 검사는 JavaScript와 JSON만. 모의 모델로만 확인함. 코드 실행은 `CLAUDE.md` 규칙 1을 고친 뒤에 가능 |
 | 서브에이전트 병렬 작업 | 예 | 예 | 아니요 | `agents.ts`, `task-pump.ts`. 모의 모델로만 확인함 |
 | 예약 작업과 알림 | 예 | 예 | 아니요 | `schedules.ts`, `notifications.ts`, `web-push.ts`. 화면을 닫은 동안의 알림은 웹 푸시를 켰을 때만 도착 |
 | 작은 웹앱(Space) 생성 | 일부 | 예 | 아니요 | `space-server.ts`. 스크립트 없는 HTML과 CSS만. 이 범위는 만들기, 공개, 세션 종료 뒤 닫힘까지 확인함 |
@@ -311,13 +311,24 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 세션별 접속 허용 목록 | 일부 | 예 | 아니요 | `egress-policy.ts`, `egress-proxy.ts`. 브라우저 Worker마다 프록시를 하나씩 띄움. 데스크톱 쪽은 없음 |
 | 연결 기록 | 일부 | 예 | 아니요 | 외부 연결과 브라우저를 기록함. 데스크톱 쪽은 없음 |
 
+### 실행 증거
+
+| 확인한 기능 | 결과 | 날짜와 방법 |
+|---|---|---|
+| `server-core` 단위 테스트 469개 | 통과. 첫 실행에서는 컨테이너 시계가 뒤로 가 1개가 실패했고 다시 실행해 통과 | 12월 28일, `pnpm test:docker` |
+| bubblewrap 격리 테스트 17개 | 통과. 실제 데스크톱 1개와 Chromium 3개 포함 | 12월 28일, `pnpm test:docker --isolation` |
+| 폰 화면의 등록, 승인, 파일, 기억, Space, 기기 끊기, 감사 기록, 내보내기, 전체 삭제 | 동작함 | 12월 28일, Docker 서버와 PC 크롬의 가상 인증기 |
+| 코딩 실행의 파일 승인, 서버 재시작 뒤 이어하기, 문법 검사, 취소 | 동작함 | 같은 서버, 모의 모델 |
+| 허용한 웹페이지 열기와 읽기, 허용하지 않은 주소 차단 | 동작함 | 12월 25일, Docker 서버와 데비안 Chromium 156 |
+| 실제 모델, 폰, Google 계정, 푸시 서비스 | 실행하지 않음 | |
+
 완료까지 남은 일은 다음과 같이 나뉩니다.
 
 | 남은 일 | 항목 |
 |---|---|
-| 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 서브에이전트, 폰 잠금 확인, 예약 작업과 알림 |
+| 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 서브에이전트, 코딩 에이전트, 폰 잠금 확인, 예약 작업과 알림 |
 | 실제 계정으로 확인 | 외부 연결, Gmail 로그인, 서버 브라우저의 로그인 |
-| 라이브러리 확인과 설치 후 연결 | 데스크톱 화면 공유. 확인할 항목은 [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있음 |
+| 라이브러리 확인과 설치 후 `webrtc-library.ts` 작성 | 데스크톱 화면 공유. 확인할 항목은 [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있음 |
 | `CLAUDE.md` 규칙 1 변경 후 코드 작성 | 코드 실행 |
 
 코드를 고친 뒤에는 `pnpm typecheck`, `pnpm test:docker`, `pnpm test:docker --isolation` 순서로 확인합니다. 앞 단계가

@@ -38,6 +38,29 @@ Known and not fixed:
 - After more than 25 seconds without a socket, the body may take up to 65 seconds to come back.
 - Session state grows without a limit, and the server container shares a network and a database superuser with
   the runtime.
+- An identity whose time of issue is later than the clock is refused, with no margin. A clock that is set back a
+  few milliseconds, as happens in Docker Desktop, can refuse one that was just issued. A test failed once so.
+
+## Coding runs, and the place for a WebRTC library (2026-12-25): see ADR 0020
+
+**Verified 2026-12-25 evening (KST) by 입빈, after the writing session could not run them:**
+typecheck passed for both `@particle/server-core` and `@particle/persistence`;
+`@particle/server-core` tests **442 passed** (424 before + 18 new, no regression);
+`@particle/persistence` tests **32 passed, 3 skipped**.
+The bubblewrap integration suite still fails on this machine: **13 failed, 1 passed**, all from
+`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` (user namespaces restricted;
+`deploy/apparmor-bwrap` needs root). So isolation is still unconfirmed and `code.run` stays closed.
+
+Run again on 2026-12-28 in Docker on another machine: 469 tests of `server-core` and 33 of `persistence`, and all 17
+isolation tests. On a real server with the mock model a run was approved, went on after a restart of the server,
+had its syntax checked, and another was cancelled. `code.run` stays closed because rule 1 of `CLAUDE.md` forbids it.
+
+- Written in `@particle/server-core`: `coding-runs.ts` with 13 tests and `desktop-setup.ts` with 3. One case each
+  was added to `http-api.test.ts` and `owner-data.test.ts`. No earlier test was changed.
+- Changed in code that was there: `ModelPlanner` shares `askForJson` with the coder, the API and the phone's page
+  have coding runs, export and erasure cover them, and `server-main.ts` puts both parts together.
+- Not there: the WebRTC library, so **no desktop can be watched yet**, and running code.
+- What was really run, and what is only reported, is listed in `docs/DESIGN_V2_VIRTUAL_SERVER.md`.
 
 ## A worker with a screen (2026-12-25): see ADR 0019
 
