@@ -16,6 +16,7 @@ import {
   decisionDigest,
   dispatch,
   openSession,
+  repeatsUnknownOutcome,
   runTask,
   signIdentity,
   signIsolation,
@@ -647,6 +648,23 @@ describe("an outcome nobody knows", () => {
     expect(await w.submit("by-owner", WRITE, w.owner)).toBe("ok");
     expect(await w.run(new IsolatedExecutor(w), "by-owner")).toBe("ok");
     expect(await w.submit("settled", WRITE)).toBe("ok");
+  });
+
+  it("keeps nobody from running code again, once the run that was cut off has ended", async () => {
+    const w = await world(3);
+    const run = { kind: "code.run", workspace: "app", instruction: "run main.mjs" } as ServerAction;
+    await w.submit("first", run);
+    await w.approve("first");
+    const state = structuredClone(await w.state());
+    const again = { id: "again", action: run, submittedBy: state.tasks[0]!.submittedBy };
+    state.tasks[0]!.status = "running";
+    expect(repeatsUnknownOutcome(state, again)).toBe(true); // it may still be at work in that folder
+
+    const cutOff = new IsolatedExecutor(w, async () => ({ ok: false, message: "cut off", unknown: true }));
+    await w.run(Object.assign(cutOff, { handles: ["code.run"] as const }), "first");
+    expect(await w.task("first")).toMatchObject({ status: "failed", outcomeUnknown: true });
+    expect(await w.submit("again", run)).toBe("ok");
+    expect((await w.task("again"))?.status).toBe("awaiting_approval");
   });
 
   it("also stops a copy that was already waiting in the queue", async () => {
