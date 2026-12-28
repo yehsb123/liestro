@@ -43,6 +43,7 @@ class SignInPage implements DriverPage {
       getAttribute: async (attribute) => (attribute === "name" ? name : null),
       innerText: async () => "",
       isVisible: async () => true,
+      surroundings: async () => ({ sendsTo: "", near: "" }),
       click: async () => {
         if (this.failing) throw new Error("the tab is gone");
         this.sent.push({ ...this.typed });

@@ -15,6 +15,7 @@ import {
   OwnerErasure,
   PendingErasure,
   Schedule,
+  ScreenRun,
   SecretValue,
   deviceKey,
   exportOwner,
@@ -142,6 +143,25 @@ describe("everything of one person", () => {
     expect(text).not.toContain("goal of ben");
     expect(await new OwnerErasure(places).start("ann", "phone")).toBe(true);
     expect((await coding.list()).map((r) => r.ownerId)).toEqual(["ben"]);
+  });
+
+  it("holds the screen runs too, which are exported and erased with the rest", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "liestro-owner-"));
+    roots.push(folder);
+    const screenRuns = new JsonFiles<ScreenRun>(folder, ScreenRun);
+    const { places, person, world } = await setup({ screenRuns });
+    const at = world.clock();
+    for (const ownerId of ["ann", "ben"]) {
+      await screenRuns.put(ownerId, {
+        id: randomUUID(), sessionId: await person(ownerId), ownerId, goal: `goal of ${ownerId}`,
+        status: "done", step: 1, moves: [], createdAt: at, updatedAt: at,
+      });
+    }
+    const text = JSON.stringify(await lines(places, "ann"));
+    expect(text).toContain("goal of ann");
+    expect(text).not.toContain("goal of ben");
+    expect(await new OwnerErasure(places).start("ann", "phone")).toBe(true);
+    expect((await screenRuns.list()).map((r) => r.ownerId)).toEqual(["ben"]);
   });
 
   it("removes nothing while a task is still running, and goes on later", async () => {

@@ -48,7 +48,7 @@ export type MemorySubject = z.infer<typeof MemorySubject>;
 
 /**
  * Everything the agent can ask a server to do. The model fills one of these in; it never writes
- * code that this runtime runs. Every object is strict, so an extra field such as a risk the model
+ * code that this runtime runs; `code.run` starts files in a worker of its own. Every object is strict, so an extra field such as a risk the model
  * picked for itself is refused rather than ignored.
  *
  * `element` is an id the driver handed out when it read the page or the window.
@@ -82,7 +82,7 @@ export type ServerActionKind = ServerAction["kind"];
  * How risky each action is. Decided here, never by whoever asks.
  *
  * Opening an address counts as an external effect because an address can carry data out. Running
- * the coding agent does too, until the container that takes its network and keys away exists.
+ * code does too, although its worker has no network and no keys, so a person is asked every time.
  */
 export const ACTION_RISK: Readonly<Record<ServerActionKind, RiskLevel>> = {
   "file.read": "read",

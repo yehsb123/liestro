@@ -24,8 +24,10 @@ import {
   JsonFiles,
   KeptBrowsers,
   MockCoder,
+  MockJudge,
   MockPlanner,
   ModelCoder,
+  ModelJudge,
   ModelPlanner,
   OutputFiles,
   OwnerErasure,
@@ -34,6 +36,8 @@ import {
   PushSubscriptionRecord,
   SandboxPreference,
   Schedule,
+  ScreenRun,
+  ScreenRuns,
   SurfaceLocks,
   TurnUrl,
   WebPush,
@@ -41,7 +45,7 @@ import {
   bwrapCandidate,
   chatModelFor,
   checkFront,
-  codeCheckTool,
+  codeTool,
   createApiHandler,
   createBrowserLauncher,
   createNoticeHub,
@@ -63,6 +67,7 @@ import {
   stopOnSignals,
   subjectKey,
   sweepSessions,
+  tailnetAddresses,
   turnServer,
   vapidKey,
   withNotices,
@@ -75,6 +80,7 @@ import {
 } from "@particle/server-core";
 import { connect } from "./pg";
 import { PgGrantLedger, PgSessionStore, ensureServerSchema } from "./server-store";
+import { skydiveJudge } from "./skydive";
 import { stateFolders } from "./state-folders";
 import { webrtcLibrary } from "./webrtc-library";
 
@@ -198,9 +204,15 @@ async function main(): Promise<void> {
   const httpHost = given("LIESTRO_HTTP_HOST") ?? "127.0.0.1";
   const httpPort = envNumber(process.env.LIESTRO_HTTP_PORT, 8790, "LIESTRO_HTTP_PORT", 1, 65_535);
   const spacePort = envNumber(process.env.LIESTRO_SPACE_PORT, 8791, "LIESTRO_SPACE_PORT", 1, 65_535);
+  const tailnetHost = given("LIESTRO_TAILSCALE_HOST");
+  if (tailnetHost && (given("LIESTRO_PUBLIC_URL") || given("LIESTRO_SPACE_URL"))) {
+    // a device's lock belongs to one address, so there is no serving two
+    throw new Error("LIESTRO_TAILSCALE_HOST does not go together with LIESTRO_PUBLIC_URL, LIESTRO_SPACE_URL or the two host names for Caddy");
+  }
+  const tailnet = tailnetHost ? tailnetAddresses(tailnetHost) : undefined;
   // by its name, because a browser offers no device lock on an IP address
-  const publicUrl = readOrigin("LIESTRO_PUBLIC_URL", `http://localhost:${httpPort}`);
-  const spaceUrl = readOrigin("LIESTRO_SPACE_URL", `http://127.0.0.1:${spacePort}`);
+  const publicUrl = readOrigin("LIESTRO_PUBLIC_URL", tailnet?.publicUrl ?? `http://localhost:${httpPort}`);
+  const spaceUrl = readOrigin("LIESTRO_SPACE_URL", tailnet?.spaceUrl ?? `http://127.0.0.1:${spacePort}`);
   if (publicUrl === spaceUrl) throw new Error("LIESTRO_SPACE_URL has to be another origin than LIESTRO_PUBLIC_URL");
   const assetUrl = given("LIESTRO_ASSET_URL") && readOrigin("LIESTRO_ASSET_URL", publicUrl);
   const pushSetup = readPush();
@@ -353,7 +365,7 @@ async function main(): Promise<void> {
         : undefined,
       sessions,
       ledger,
-      tools: [memoryTool, fileTool, codeCheckTool, spaceTool],
+      tools: [memoryTool, fileTool, codeTool, spaceTool],
       secrets,
       system,
       clock,
@@ -366,6 +378,7 @@ async function main(): Promise<void> {
       run: async (sessionId, taskId) => {
         const result = await server.run(sessionId, taskId);
         void coding.advance(sessionId);
+        void screenRuns.advance(sessionId);
         return result;
       },
       say,
@@ -380,16 +393,32 @@ async function main(): Promise<void> {
       clock,
       submitted: pump.kick,
       changed: ({ ownerId, sessionId, status }) => {
-        const atWork = status === "planning" || status === "writing" || status === "checking";
+        const atWork = status === "planning" || status === "writing" || status === "checking" || status === "running";
         notices.publish(ownerId, { kind: atWork ? "session_changed" : "task_finished", sessionId });
       },
       say,
     });
     endings.push(() => coding.close());
-    /** after anything a person did: it may have queued a task, or ended one a coding run waits for */
+    const screenRunStore = new JsonFiles<ScreenRun>(folders.screenRuns, ScreenRun);
+    const screenRuns = new ScreenRuns({
+      store: sessions,
+      runs: screenRunStore,
+      agentFor,
+      readOutput,
+      clock,
+      submitted: pump.kick,
+      changed: ({ ownerId, sessionId, status }) => {
+        const atWork = status === "acting" || status === "reading" || status === "judging";
+        notices.publish(ownerId, { kind: atWork ? "session_changed" : "task_finished", sessionId });
+      },
+      say,
+    });
+    endings.push(() => screenRuns.close());
+    /** after anything a person did: it may have queued a task, or ended one a run waits for */
     const kick = (sessionId: string) => {
       pump.kick(sessionId);
       void coding.advance(sessionId);
+      void screenRuns.advance(sessionId);
     };
     // with another sandbox nothing would clear away what is left of a bubblewrap desktop
     const screens = server.sandbox === "bwrap" ? desktops?.screens : undefined;
@@ -409,6 +438,7 @@ async function main(): Promise<void> {
             devices,
             schedules,
             coding: codingStore,
+            screenRuns: screenRunStore,
             deviceRecords: [pushStore, keyStore],
             egress,
             filesOf: folders.filesOf,
@@ -440,6 +470,11 @@ async function main(): Promise<void> {
       clock,
       kick,
       coding: { runs: coding, coder: (owner) => (model.provider === "mock" ? new MockCoder() : new ModelCoder(chatModel(owner))) },
+      // without a browser every run would only wait for a task that nothing can carry out
+      screenRuns: browsers && {
+        runs: screenRuns,
+        judge: (owner) => skydiveJudge?.(owner) ?? (model.provider === "mock" ? new MockJudge() : new ModelJudge(chatModel(owner))),
+      },
       chatModel,
       planner: (owner) => (model.provider === "mock" ? new MockPlanner() : new ModelPlanner(chatModel(owner))),
       schedules,
@@ -480,6 +515,7 @@ async function main(): Promise<void> {
       await runDueSchedules({ store: sessions, schedules, agentFor, clock, submitted: pump.kick, say }).catch(failed);
       await sweepSessions({ sessions, system, clock, pump, say }).catch(failed);
       await coding.advance();
+      await screenRuns.advance();
       const left = await erasure?.resume().catch(() => 1);
       if (left) say(`erasures that are not finished, trying again: ${left}`);
       if (!stopping) timer = setTimeout(() => void (sweeping = sweep()), SWEEP_MS);

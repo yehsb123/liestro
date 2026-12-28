@@ -11,6 +11,7 @@ import type { EgressRecord } from "./egress-policy";
 import type { SessionStore } from "./ports";
 import type { RevocationResult } from "./revocation";
 import type { Schedule } from "./schedules";
+import type { ScreenRun } from "./screen-runs";
 import type { SecretVault } from "./secrets";
 import { SessionState } from "./state";
 import type { RevocationSubject } from "./subjects";
@@ -47,6 +48,8 @@ export type OwnerPlaces = {
   schedules: Records<Schedule>;
   /** what a person had agents write, on a server that offers it */
   coding?: Records<CodingRun>;
+  /** what a person had done in the browser towards a goal, on a server that offers it */
+  screenRuns?: Records<ScreenRun>;
   /** the rest of what is kept for each device: push addresses and keys */
   deviceRecords: Records<{ ownerId: string; createdAt: string }>[];
   egress: { all(sessionId: string): Promise<EgressRecord[]>; remove(sessionId: string): Promise<void> };
@@ -113,6 +116,7 @@ export async function* exportOwner(places: OwnerPlaces, ownerId: string): AsyncG
   }
   yield item("schedules", ownerId, (await places.schedules.list()).filter((s) => s.ownerId === ownerId));
   if (places.coding) yield item("coding_runs", ownerId, (await places.coding.list()).filter((r) => r.ownerId === ownerId));
+  if (places.screenRuns) yield item("screen_runs", ownerId, (await places.screenRuns.list()).filter((r) => r.ownerId === ownerId));
   yield item("devices", ownerId, (await places.devices.list()).filter((d) => d.ownerId === ownerId));
   yield item("deletion_ledger", ownerId, await places.ledgers.get(ownerId));
   yield { end: true, items, skipped };
@@ -186,6 +190,7 @@ export class OwnerErasure {
     if (!pending.ownDone) {
       await schedules.deleteWhere((s) => s.ownerId === ownerId && isOld(s.createdAt));
       await this.places.coding?.deleteWhere((r) => r.ownerId === ownerId && isOld(r.createdAt));
+      await this.places.screenRuns?.deleteWhere((r) => r.ownerId === ownerId && isOld(r.createdAt));
       for (const records of deviceRecords) await records.deleteWhere((r) => r.ownerId === ownerId && isOld(r.createdAt));
       await devices.deleteWhere((d) => d.ownerId === ownerId && isOld(d.pairedAt));
       for (const { ref, createdAt } of await vault.list(ownerId)) if (isOld(createdAt)) await vault.delete(ownerId, ref);

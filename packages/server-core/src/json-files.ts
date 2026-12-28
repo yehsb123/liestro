@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { z } from "zod";
 import { digestOf } from "./digest";
@@ -12,9 +12,6 @@ import { SealedSecret, type SecretVault } from "./secrets";
  * gap, because a schedule or a secret that is silently gone looks like one that was deleted.
  */
 export class JsonFiles<T> {
-  /** the changes to files that are there, one after the other */
-  private changes: Promise<unknown> = Promise.resolve();
-
   constructor(
     private readonly dir: string,
     private readonly schema: z.ZodType<T, z.ZodTypeDef, unknown>,
@@ -22,11 +19,8 @@ export class JsonFiles<T> {
     if (!isAbsolute(dir)) throw new Error("the folder must be an absolute path");
   }
 
-  /**
-   * The record is on the disk in full when this returns. With `onlyIfThere` a record that was deleted
-   * is not made again. That holds against a `delete` of this same object, not of another process.
-   */
-  async put(key: string, value: T, { onlyIfThere = false }: { onlyIfThere?: boolean } = {}): Promise<void> {
+  /** The record is on the disk in full when this returns. */
+  async put(key: string, value: T): Promise<void> {
     const text = JSON.stringify(this.schema.parse(value));
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     const unfinished = join(this.dir, `${randomUUID()}.tmp`);
@@ -38,10 +32,7 @@ export class JsonFiles<T> {
       } finally {
         await file.close();
       }
-      await this.inTurn(async () => {
-        if (onlyIfThere && !(await this.isThere(key))) return rm(unfinished, { force: true });
-        await rename(unfinished, this.pathOf(key));
-      });
+      await rename(unfinished, this.pathOf(key));
     } catch (error) {
       await rm(unfinished, { force: true });
       throw error;
@@ -70,7 +61,7 @@ export class JsonFiles<T> {
   /** Whether there was one. */
   async delete(key: string): Promise<boolean> {
     try {
-      await this.inTurn(() => rm(this.pathOf(key)));
+      await rm(this.pathOf(key));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return false;
@@ -79,28 +70,8 @@ export class JsonFiles<T> {
     return true;
   }
 
-  private inTurn(change: () => Promise<void>): Promise<void> {
-    const done = this.changes.then(change);
-    this.changes = done.catch(() => undefined); // whoever asked for it is told
-    return done;
-  }
-
-  private isThere(key: string): Promise<boolean> {
-    return access(this.pathOf(key)).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-        return false;
-      },
-    );
-  }
-
   /** Delete every record that matches. One that cannot be read is an error, because it may be one of them. */
-  deleteWhere(match: (record: T) => boolean): Promise<void> {
-    return this.inTurn(() => this.deleteEach(match));
-  }
-
-  private async deleteEach(match: (record: T) => boolean): Promise<void> {
+  async deleteWhere(match: (record: T) => boolean): Promise<void> {
     const names = await readdir(this.dir).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
       return undefined;

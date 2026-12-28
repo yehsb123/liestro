@@ -16,6 +16,25 @@ export type FrontSetup = {
 const isLoopback = (host: string) =>
   host === "localhost" || host === "[::1]" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
 
+/** The port of a tailnet name that Spaces are on. The phone's page is on 443. */
+export const TAILNET_SPACE_PORT = 8443;
+
+/**
+ * The two addresses of a server behind `tailscale serve`, from the machine's name in its tailnet. A
+ * machine has one such name, so the two origins differ by their port. That keeps them apart here: a
+ * Space runs no script, this server sets no cookie, and a device's lock is checked against the whole
+ * origin.
+ */
+export function tailnetAddresses(host: string): { publicUrl: string; spaceUrl: string } {
+  // `tailscale status --json` puts a dot at the end
+  const name = host.trim().toLowerCase().replace(/\.$/, "");
+  const label = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
+  if (!new RegExp(`^${label}\\.${label}\\.ts\\.net$`).test(name)) {
+    throw new Error("LIESTRO_TAILSCALE_HOST has to be the machine's full name, like liestro.tail1234.ts.net");
+  }
+  return { publicUrl: `https://${name}`, spaceUrl: `https://${name}:${TAILNET_SPACE_PORT}` };
+}
+
 /**
  * What is wrong with a setup, in words for whoever runs the server. `errors` are setups in which one
  * origin could read another's credentials, and the server must not start with them. `warnings` may be

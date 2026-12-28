@@ -11,6 +11,7 @@ const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_MATCHES = 2_000;
 const MAX_TEXT = 200_000;
 const MAX_ATTRIBUTE = 2_000;
+const MAX_NEAR = 200;
 /** The world our own functions run in: they see the page's elements, and the page cannot change them. */
 const WORLD = "liestro";
 /** What the program in the worker says when Chromium could not lock its own processes in. */
@@ -47,16 +48,12 @@ const Evaluated = z.object({
 const Properties = z.object({
   result: z.array(z.object({ name: z.string(), value: z.object({ objectId: z.string().optional() }).optional() })),
 });
+const Surroundings = z.object({ sendsTo: z.string(), near: z.string() });
 const Point = z.object({ x: z.number(), y: z.number() }).nullable();
 
 /** Named as Playwright names it, because `ChromiumPlugin` tells it apart by that. */
 class TimeoutError extends Error {
   override readonly name = "TimeoutError";
-}
-
-/** The proxy had no way there: the host is not on the session's list, or it does not answer. */
-class UnreachableError extends Error {
-  override readonly name = "UnreachableError";
 }
 
 type Waiting = { resolve: (result: unknown) => void; reject: (error: Error) => void; sessionId?: string };
@@ -250,7 +247,6 @@ class CdpPage implements DriverTab {
     const deadline = Date.now() + timeout;
     // what Chromium says went wrong may quote the address, which may hold something private
     const { loaderId, errorText } = Navigated.parse(await this.send("Page.navigate", { url }, timeout));
-    if (errorText === "net::ERR_TUNNEL_CONNECTION_FAILED") throw new UnreachableError("the page could not be reached");
     if (errorText) throw new Error("the page could not be opened");
     if (loaderId === undefined) return; // only the part after the # is another
     // a page may lead on to the next one before it is there itself
@@ -322,6 +318,10 @@ class CdpElement implements DriverElement {
 
   async isVisible(): Promise<boolean> {
     return z.boolean().parse(await this.call(IS_VISIBLE));
+  }
+
+  async surroundings(): Promise<{ sendsTo: string; near: string }> {
+    return Surroundings.parse(await this.call(SURROUNDINGS));
   }
 
   /**
@@ -462,6 +462,30 @@ const IS_VISIBLE = `function () {
   if (!this.isConnected || getComputedStyle(this).visibility !== "visible") return false;
   const box = this.getBoundingClientRect();
   return box.width > 0 && box.height > 0;
+}`;
+
+/**
+ * A field that is called like one of its form's properties hides that property, also from us. So a
+ * form is asked through `Element.prototype` and never directly.
+ */
+export const SURROUNDINGS = `function () {
+  const read = (node, name) => Element.prototype.getAttribute.call(node, name);
+  const isLink = this.localName === "a";
+  const sends = !isLink && this.form && (this.type === "submit" || this.type === "image");
+  let sendsTo = "";
+  if (isLink || sends) {
+    const written = (isLink ? read(this, "href") : read(this, "formaction") || read(this.form, "action")) || "";
+    try {
+      // a form without an address sends to the page's own
+      sendsTo = written || isLink ? new URL(written, this.baseURI).href : location.href;
+    } catch {
+      sendsTo = written;
+    }
+  }
+  const row = "li, tr, article, fieldset, [role=row], [role=listitem]";
+  const around = this.parentElement && Element.prototype.closest.call(this.parentElement, row);
+  const near = around ? String(around.innerText || "").replace(/\\s+/g, " ").trim() : "";
+  return { sendsTo: sendsTo.slice(0, ${MAX_ATTRIBUTE}), near: near.slice(0, ${MAX_NEAR}) };
 }`;
 
 const WHERE_TO_CLICK = `function () {

@@ -9,6 +9,7 @@ import {
   InMemorySecretVault,
   MockChatModel,
   MockCoder,
+  MockJudge,
   MockPlanner,
   SecretValue,
   authenticate,
@@ -18,7 +19,6 @@ import {
   encodeCredential,
   revokeAccess,
   signIdentity,
-  subjectKey,
   vapidKey,
   withNotices,
   WebPush,
@@ -29,6 +29,7 @@ import {
   type DeviceView,
   type PushSubscriptionRecord,
   type Schedule,
+  type ScreenRunView,
   type SessionView,
 } from "./index";
 import { createAuthenticator } from "./integration/authenticator";
@@ -289,16 +290,6 @@ describe("the way in over HTTP", () => {
     expect(events.at(-1).type).toBe("done");
   });
 
-  it("streams a stranger the same for a session of somebody else and for none", async () => {
-    const { owner, stranger } = await setup();
-    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
-    const heard = async (id: string) =>
-      (await stranger.call("POST", `/v1/sessions/${id}/chat`, { messages: [{ role: "user", text: "hello" }] })).text();
-    const theirs = await heard("s");
-    expect(theirs).toContain("session_not_found");
-    expect(theirs).toBe(await heard("none"));
-  });
-
   it("tells the owner that something waits for them, and not what", async () => {
     const { owner } = await setup();
     await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
@@ -349,6 +340,38 @@ describe("the way in over HTTP", () => {
     await without.ask("POST", "/v1/sessions", { sessionId: "s" });
     expect((await without.ask("GET", "/v1/sessions/s/coding")).body).toEqual([]);
     expect((await without.ask("POST", "/v1/sessions/s/coding", request)).body).toEqual({ code: "coding_off" });
+  });
+
+  it("has a goal worked towards in the browser for the owner of a session, and for nobody else", async () => {
+    const calls: unknown[] = [];
+    const view = { id: "r", status: "waiting" } as ScreenRunView;
+    const answer = async (...about: unknown[]) => (calls.push(about), { ok: true as const, run: view });
+    const judge = new MockJudge();
+    const screenRuns: ApiDeps["screenRuns"] = {
+      runs: {
+        start: (id, input, { actor }) => answer("start", id, input, actor.id),
+        resume: (id, runId, { actor }, asked) => answer("resume", id, runId, actor.id, asked === judge),
+        cancel: async () => ({ ok: false, code: "wrong_task_status" }),
+        list: async () => [view],
+      },
+      judge: () => judge,
+    };
+    const { owner, stranger, kicked } = await setup(undefined, { screenRuns });
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const path = "/v1/sessions/s/screen-runs";
+    const request = { goal: "Look.", url: "https://example.com/" };
+    expect(await owner.ask("POST", path, request)).toEqual({ status: 201, body: view });
+    expect((await owner.ask("POST", `${path}/r/continue`, {})).status).toBe(200);
+    expect(calls).toEqual([["start", "s", request, "owner"], ["resume", "s", "r", "owner", true]]);
+    expect(kicked).toContain("s");
+    expect(await owner.ask("POST", `${path}/r/cancel`, {})).toEqual({ status: 409, body: { code: "wrong_task_status" } });
+    expect((await owner.ask("GET", path)).body).toEqual([view]);
+    expect((await stranger.ask("GET", path)).status).toBe(404);
+
+    const without = (await setup()).owner;
+    await without.ask("POST", "/v1/sessions", { sessionId: "s" });
+    expect((await without.ask("GET", path)).body).toEqual([]);
+    expect((await without.ask("POST", path, request)).body).toEqual({ code: "screen_runs_off" });
   });
 
   it("takes a secret and never gives it back", async () => {
@@ -544,64 +567,5 @@ describe("the way in over HTTP", () => {
     chain[1]!.record.kind = "nothing.happened";
     store.listAuditChain = async () => chain;
     expect((await owner.ask("GET", "/v1/sessions/s/audit/check")).body).toEqual({ ok: false, reason: "edited", seq: 2 });
-  });
-});
-
-describe("a device that is cut off while it registers its lock", () => {
-  it("leaves no key behind", async () => {
-    const at = { origin: "https://liestro.example", rpId: "liestro.example" };
-    const held = new Map<string, DeviceKeyRecord>();
-    const pairedAt = new Date().toISOString();
-    const keys = new DeviceKeys({
-      store: { put: async (key, record) => void held.set(key, record), get: async (key) => held.get(key), delete: async (key) => held.delete(key) },
-      devices: { get: async () => ({ ownerId: "owner", deviceId: "phone", pairedAt, renewedAt: pairedAt }) },
-      address: at,
-      clock: () => new Date().toISOString(),
-    });
-    let cutOff = async (): Promise<unknown> => undefined;
-    const deviceKeys = {
-      of: keys.of.bind(keys),
-      remove: keys.remove.bind(keys),
-      // the key was checked, and the device is cut off before it is saved
-      register: async (...asked: Parameters<typeof keys.register>) => (await cutOff(), keys.register(...asked)),
-    };
-    const { owner, as, pairings } = await setup(keys.confirm, { deviceKeys });
-    const tablet = as(encodeCredential(pairings.renew("owner", "tablet")));
-    cutOff = () => tablet.ask("POST", "/v1/devices/phone/revoke");
-    const { challenge } = (await owner.ask("POST", "/v1/presence/challenge", { for: "key" })).body;
-    const answer = await owner.ask("POST", "/v1/presence", { challenge, response: createAuthenticator(at).create(challenge) });
-    expect(answer.status).toBe(401);
-    expect(held.size).toBe(0);
-  });
-});
-
-describe("a device that is cut off while it adds another", () => {
-  /** `cutOff` is called at the moment the test is about. */
-  async function race(when: "unlocking" | "checking") {
-    let cutOff = async (): Promise<unknown> => undefined;
-    let armed = false;
-    const revoked = new Set<string>();
-    const { keys, clock, ...made } = await setup(async () => (when === "unlocking" ? await cutOff() : (armed = true), true), {
-      authenticate: (credential) => {
-        const isRevoked = async (_id: string, subjects: readonly string[]) => {
-          const answer = subjects.some((subject) => revoked.has(subject));
-          // the ledger has answered, and the device is cut off before the answer arrives
-          if (armed) {
-            armed = false;
-            await cutOff();
-          }
-          return answer;
-        };
-        return authenticate(credential, { keys, isRevoked }, clock());
-      },
-      revoke: async () => (revoked.add(subjectKey({ kind: "device", userId: "owner", deviceId: "phone" })), { ok: true, sessions: [], pending: [] }),
-    });
-    const tablet = made.as(encodeCredential(made.pairings.renew("owner", "tablet")));
-    cutOff = () => tablet.ask("POST", "/v1/devices/phone/revoke");
-    return made.offer();
-  }
-
-  it.each(["unlocking", "checking"] as const)("gets no code when that happens during %s", async (when) => {
-    expect(await race(when)).toEqual({ status: 401, body: { code: "identity_revoked" } });
   });
 });

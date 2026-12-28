@@ -13,9 +13,13 @@ Project guidance for Claude Code sessions. Read this before making changes.
 
 ## Hard rules (do not violate)
 
-1. **No arbitrary runtime code generation.** The model NEVER emits React/JS that gets
-   executed. It only emits `UIBlueprint` / `UIPatch` data validated by Zod against the
-   component registry. Invalid model output must never reach the renderer.
+1. **Model-written code runs only in an isolated Worker.** The runtime and the UI NEVER execute
+   it: there the model only emits data validated by Zod, such as `UIBlueprint` / `UIPatch`
+   (against the component registry) and `ServerAction`. Invalid model output must never reach the
+   renderer. The one exception is code a coding agent wrote as files, run by `code.run` in a `code`
+   Worker with **no network and no credentials**. The host confirms that isolation on the running
+   Worker before every run. If it cannot, the task is refused: there is no fallback to the host or
+   to another kind of Worker. See ADR 0024.
 2. **All model output is schema-validated** (Zod) before use.
 3. **Deterministic code beats LLM calls.** Validation, permissions, cooldowns, diffs,
    dedup, rate limiting, state transitions, cost math, component lookup = plain code.

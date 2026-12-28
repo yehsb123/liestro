@@ -2,44 +2,111 @@
 
 Updated at the end of each phase.
 
-## Docker verified for the first time, and the review fixes (2026-12-25)
+## werift loopback check (2026-12-28, by 입빈)
 
-Run on Windows 11 with Docker Desktop (WSL2). This replaces the two "not verified" notes below.
+- Installed `werift@0.29.4` in a scratch directory (not yet added to this repo) on Node v24.22.1:
+  install succeeded, MIT license confirmed from the installed package.
+- Two in-process peers produced an offer/answer with 2 host candidates each
+  (198.19.0.2 and an IPv6 host address; no 127.0.0.1 candidate), then both stayed in ICE
+  `checking` and the data channel never opened within 15s on this VM.
+- So the library loads and negotiates SDP here, but real ICE connectivity is still unproven
+  on this machine — the same class of VM network restriction as the bubblewrap failures.
+  The decisive test is on the owner's PC / Docker, or with a STUN/TURN server configured.
 
-- The images build and `docker compose --profile server up -d --wait` turns healthy. After an event and a
-  restart, the event is in Postgres and `POST /api/sessions/:id/resume` brings the open problem back.
-- Real bubblewrap workers: 17 of 17 (`pnpm test:docker --isolation`), among them a real desktop and a real
-  Chromium. The 9 failures recorded on December 24
-  came from that machine's AppArmor.
-- Real Docker workers and a real Postgres (`pnpm test:integration`): 15 of 16 on Windows. The other one
-  listens on the address containers know the host by, which Docker Desktop keeps inside its own machine, and it
-  passes against a Docker daemon on Linux.
-- `packages/server-core` is Linux only. On Windows 36 of its tests fail on directory fsync, Unix sockets and
-  links, so `pnpm test:docker` runs them in a container.
-- The extension did not build in this repository: its icons and the screenshots had been left behind in the
-  move. They are back.
-- The phone page against that server, in desktop Chrome with a virtual authenticator: pairing, an approval that
-  is refused without the screen lock and goes through with it, files, memory, a Space from draft to closed, a
-  second device and cutting it off. A real phone has not been tried, nor have the `tls` profile, a direct
-  Ubuntu install, ARM, a live Kafka broker and restoring a backup.
-- Three rounds of review found defects between parts that each passed their own tests: who may approve and what
-  a stranger can learn (server), changes held by a guard and never applied (runtime), two runtimes writing to
-  one screen (web), and values that sensors should not have sent. The fixes have regression tests.
-- What changes for people who already run this: a runtime reached by another name than localhost needs that
-  name in `DM_ALLOWED_HOSTS`. Devices paired with a server before have to be added again, to register their
-  screen lock. The database password may hold only letters and digits. Below autonomy level 2 the body does
-  not change by itself, and the server and the local runtime each keep a level of their own.
+## Verified again (2026-12-27, by 입빈)
 
-Known and not fixed:
+- `server-core` unit tests: **478 passed** (43 files), result file
+  `packages/server-core/test-results/unit-2026-12-27.json`.
+- `persistence` unit tests: **32 passed, 3 skipped**. Typecheck passed for both packages.
+- bubblewrap integration: **14 failed, 1 passed** (15 total, one more than before because the
+  `code.run` isolation case was added), all `bwrap: loopback: Failed RTM_NEWADDR: Operation not
+  permitted`. Isolation is still unproven on this machine, so a code run is still refused here.
+- The parity checklist in `docs/DESIGN_V2_VIRTUAL_SERVER.md` now uses this run as its unit-test
+  basis. No item has real-execution evidence yet, so completed items remain **0**.
+- The approved push to `yehsb123/liestro` had still not happened as of this entry.
 
-- Whoever creates a server session may name it, and a name somebody else uses is refused. That tells them the
-  session exists. Names the server makes up cannot be guessed; closing this means the API stops taking one.
-- Two tabs on one runtime session share one record of who is typing, so one can release the other's panel.
-- After more than 25 seconds without a socket, the body may take up to 65 seconds to come back.
-- Session state grows without a limit, and the server container shares a network and a database superuser with
-  the runtime.
-- An identity whose time of issue is later than the clock is refused, with no margin. A clock that is set back a
-  few milliseconds, as happens in Docker Desktop, can refuse one that was just issued. A test failed once so.
+## Running code a model wrote (2026-12-26): see ADR 0024
+
+**Not verified, so not done.** The session that wrote this was refused pnpm. Neither the tests nor the typecheck
+have been run on it.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+pnpm test:integration:bwrap   # has to pass before a run can work on this machine
+```
+
+- The owner changed rule 1 of `CLAUDE.md`: model-written code may run in a worker without a network and credentials.
+- Written: `run main.mjs|js|cjs` in `codeTool` (was `codeCheckTool`), and the stage `running` of a coding run. 9 new
+  unit tests, and one in `bwrap.itest.ts` that has such code look for a network, credentials and the host's files.
+- Changed in an earlier test: the name `codeTool`, and more instructions that must do nothing.
+- **It will not run on this machine as it is.** The last isolation run on record failed 13 of 14, so no worker starts
+  and a run is refused.
+- Not changed: `.claude/agents/architecture-reviewer.md` still states the old rule. Writing to it was refused.
+
+## WebRTC, running code and the checklist: blocked (2026-12-26)
+
+**No code was changed and no test was run.** This session was refused pnpm, npm and the web.
+
+- WebRTC: no library is installed, and the questions of ADR 0019 are still open, so no adapter was written.
+- Running code: still closed by rule 1 of `CLAUDE.md` and by the isolation tests, 13 of 14 of which failed.
+- Checklist: the evidence in `docs/DESIGN_V2_VIRTUAL_SERVER.md` was behind the result files and now matches them.
+  No box became "yes".
+- Found: the isolation tests ran as root and failed all the same, so the cause may be a container and not
+  AppArmor. Openbox and xdotool are missing, so the desktop test cannot pass here even with isolation.
+
+## Screen runs, the judge, and the place for Skydive (2026-12-25): see ADR 0023
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm or to search the web.
+Neither the tests nor the typecheck have been run on it.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+```
+
+- Written: `judge.ts` and `screen-runs.ts` with 12 tests in `screen-runs.test.ts`, one case each in
+  `http-api.test.ts` and `owner-data.test.ts`, and `skydive.ts` in `@particle/persistence`.
+- Changed in code that was there: the API, the phone's page, export and erasure, and `server-main.ts` have
+  screen runs. `coding-runs.ts` exports `inTime`, and `judgeSteps` has a narrower type. No earlier test was changed.
+- Not there: Skydive itself. Nothing here says what it is, see the questions in the ADR.
+
+## Approvals that show the element (2026-12-25): see ADR 0021
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm. The 442 tests of
+`@particle/server-core` reported to pass before it have not been run again, and neither the new ones nor the
+typecheck have been run at all. No Chromium has read a page with the new ids.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+```
+
+- Written in `@particle/server-core`: `element-target.ts` with 9 tests, and 2 cases in `chromium-browser.test.ts`.
+- Changed in code that was there: how `chromium-browser.ts` makes ids, `surroundings` in `cdp-browser.ts`,
+  `seen` on the approvals of a session's view, and the card on the phone's page.
+- The stand-in pages of two earlier tests got the new method. No earlier assertion was changed.
+
+## Reaching the server over Tailscale (2026-12-25): see ADR 0022
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm or `tailscale`, or to read
+the web. Neither the tests nor the typecheck have been run on it, and the commands in `docs/TAILSCALE.md` have
+not been compared with Tailscale's own documents.
+
+```bash
+pnpm typecheck
+pnpm test
+```
+
+- Written: `tailnetAddresses` in `front.ts` with 2 tests, `LIESTRO_TAILSCALE_HOST` in `server-main.ts` and the
+  compose file, and `docs/TAILSCALE.md`. No earlier test was changed.
+- To do once: follow `docs/TAILSCALE.md` in a real tailnet, up to an approval with a device's lock.
 
 ## Coding runs, and the place for a WebRTC library (2026-12-25): see ADR 0020
 
@@ -50,10 +117,7 @@ typecheck passed for both `@particle/server-core` and `@particle/persistence`;
 The bubblewrap integration suite still fails on this machine: **13 failed, 1 passed**, all from
 `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` (user namespaces restricted;
 `deploy/apparmor-bwrap` needs root). So isolation is still unconfirmed and `code.run` stays closed.
-
-Run again on 2026-12-28 in Docker on another machine: 469 tests of `server-core` and 33 of `persistence`, and all 17
-isolation tests. On a real server with the mock model a run was approved, went on after a restart of the server,
-had its syntax checked, and another was cancelled. `code.run` stays closed because rule 1 of `CLAUDE.md` forbids it.
+Not yet pushed to the liestro repo at the time of this note.
 
 - Written in `@particle/server-core`: `coding-runs.ts` with 13 tests and `desktop-setup.ts` with 3. One case each
   was added to `http-api.test.ts` and `owner-data.test.ts`. No earlier test was changed.
@@ -64,37 +128,62 @@ had its syntax checked, and another was cancelled. `code.run` stays closed becau
 
 ## A worker with a screen (2026-12-25): see ADR 0019
 
-Written without running anything, and run since: the typecheck, the unit tests, and one real desktop in a real
-worker, which shows a picture, goes on after input and is gone when it is closed.
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm, the TypeScript
+compiler or bubblewrap, or to read the web. 414 tests were reported to pass before it. They have not been run
+again on these changes, and neither the new ones nor the typecheck have been run at all.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm test:integration:bwrap   # isolation, which decides about code.run, and one real desktop
+```
 
 - Written in `@particle/server-core`: `bwrap-desktop.ts` with 10 unit tests, and `integration/desktop.itest.ts`.
 - Changed in code that was there: `bwrapArgs` takes a desktop when asked to, `workerFaults` accepts one without
   a network, `reconcile` is told which desktops are in use, and a viewer is told when a desktop stops by itself.
   No earlier test was changed.
 - Not there: the WebRTC library, so **no desktop can be watched yet**, and `server-main.ts` does not start any.
-- The isolation tests pass in a container. `code.run` stays closed all the same, because rule 1 of `CLAUDE.md`
-  forbids it.
+- **The isolation for `code.run` is still not confirmed.** The last run on record is the one of 2026-12-24, 9 of
+  10 failed because the machine refused user namespaces. `deploy/apparmor-bwrap` is the likely remedy and needs
+  root. `code.run` stays closed, and rule 1 of `CLAUDE.md` also forbids it.
 
 ## Browsers kept between tasks, and the WebRTC end of a desktop (2026-12-25): see ADR 0018
 
-Written without running anything, and run since: the typecheck and the unit tests. A server in Docker with
-Debian's Chromium 156 opened and read a page on the session's list and was refused one that is not on it. That
-found two defects, both fixed: the documented path was a script that cannot run in a worker, and a refused page
-was reported as a crash. Signing in to a site over several tasks has not been tried.
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm, bubblewrap or the
+GPT command line. 398 tests were reported to pass before it. They have not been run again on these changes,
+and neither the new ones nor the typecheck have been run at all. GPT has not reviewed this.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+pnpm --filter @particle/event-bus test   # reads .env.example, which has a new comment
+pnpm test:integration:bwrap              # decides whether code.run may be opened
+```
 
 - Written in `@particle/server-core`: `kept-browsers.ts` and `desktop-peer.ts`, each with a test file. The
   phone's page can show and steer a desktop. `server-main.ts` reads `LIESTRO_BROWSER_KEEP_MINUTES`.
 - Changed in code that was there: `runInBrowser` gives a browser back when it can be kept, `reconcile` leaves
   kept workers alone, and `settled` and `stop` end them. No earlier test was changed.
 - Not there: a worker with a screen and a WebRTC library, so no desktop can be watched yet.
-- `code.run` was not connected. Rule 1 of `CLAUDE.md` would have to be changed first.
+- **`code.run` was not connected.** No bubblewrap worker is known to have run on this machine, and rule 1 of
+  `CLAUDE.md` would have to be changed first.
 
 ## Device locks, Chromium workers, Gmail's sign-in, export and erasure (2026-12-25): see ADR 0017
 
-Written without running anything, and run since: the typecheck, the tests of `server-core` and `persistence` in
-a Linux container, and the isolation tests. Tried on a server in Docker, from desktop Chrome with a virtual
-authenticator: the lock, the audit trail and its check, export and erasure, after which no session and no audit
-record was left in Postgres. Not tried: a real phone and a Google account.
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm. The 367 tests
+reported to pass before it have not been run again, and neither the new ones nor the typecheck have been
+run at all. No Chromium, phone, Google account or bubblewrap worker has been tried.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+pnpm test:integration:bwrap   # then a server with LIESTRO_CHROMIUM, which tries a browser as it starts
+```
 
 - Written in `@particle/server-core`: `webauthn.ts`, `cdp-browser.ts`, `bwrap-browser.ts`,
   `google-sign-in.ts` and `owner-data.ts`. The phone's page registers a lock, signs in to Gmail, shows and
@@ -105,7 +194,7 @@ record was left in Postgres. Not tried: a real phone and a Google account.
   is its own directory, and the digest that stands in for bubblewrap's image covers both filters.
 - Added: `webauthn.test.ts`, `cdp-browser.test.ts`, `google-sign-in.test.ts`, `owner-data.test.ts`, and cases
   in `bwrap.test.ts` and `http-api.test.ts`. No earlier assertion was changed.
-- Not there: a browser with Docker, a browser that lives longer than
+- Not there: an integration test with a real Chromium, a browser with Docker, a browser that lives longer than
   one task, a desktop, and running code a model wrote.
 
 ## P0: presence, locks and egress per session (2026-12-25): see ADR 0016

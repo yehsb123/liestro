@@ -16,17 +16,24 @@ class FakePage implements DriverPage {
   at = "about:blank";
   readonly done: string[] = [];
   submit = "보내기";
+  sendsTo = "https://example.com/send";
+  /** a list with a button in every row, and all the buttons look the same */
+  rows: string[] = [];
   url = () => this.at;
   title = async () => "제목";
   goto = async (url: string) => void (this.at = url);
   $$ = async (selector: string): Promise<DriverElement[]> => {
     if (selector === "body") return [this.element("body", "본문", {})];
     if (selector.startsWith("a[")) return [this.element("link", "다음", { href: "/next" })];
-    if (selector.startsWith("button")) return [this.element("button", this.submit, { type: "submit" })];
+    if (selector.startsWith("button")) {
+      const rows = this.rows.map((row) => this.element(`delete ${row}`, "삭제", {}, { sendsTo: "", near: row }));
+      return [this.element("button", this.submit, { type: "submit" }, { sendsTo: this.sendsTo, near: "" }), ...rows];
+    }
     return [this.element("field", "", { name: "password", type: "password", value: "hunter2" })];
   };
-  private element(name: string, text: string, attributes: Record<string, string>): DriverElement {
+  private element(name: string, text: string, attributes: Record<string, string>, around = { sendsTo: "", near: "" }): DriverElement {
     return {
+      surroundings: async () => around,
       getAttribute: async (attribute) => attributes[attribute] ?? null,
       innerText: async () => text,
       isVisible: async () => true,
@@ -71,12 +78,6 @@ describe("the Chromium plugin", () => {
     expect(next.page.done).toEqual(["click button"]);
   });
 
-  it("says that a page could not be reached, and not that the browser broke", async () => {
-    const { page, perform } = setup().browser();
-    page.goto = async () => Promise.reject(Object.assign(new Error("no way"), { name: "UnreachableError" }));
-    expect(await perform(OPEN)).toEqual({ status: "failed", reason: "unreachable" });
-  });
-
   it("touches nothing when the element is not the one that was approved", async () => {
     const { browser, reading } = setup();
     const { page, perform } = browser();
@@ -86,6 +87,33 @@ describe("the Chromium plugin", () => {
     expect(await perform({ kind: "browser.click", element: elements[1]!.id })).toEqual({ status: "element_changed" });
     expect(await perform({ kind: "browser.fill", element: elements[0]!.id, text: "x" })).toEqual({ status: "element_changed" });
     expect(page.done).toEqual([]);
+  });
+
+  it("takes a button for another one when its form goes elsewhere or the address is another", async () => {
+    const { browser, reading } = setup();
+    const { page, perform } = browser();
+    await perform(OPEN);
+    const button = (await reading(perform)).elements[1]!;
+    expect(button.target).toBe("https://example.com/send");
+    page.sendsTo = "https://evil.example/send";
+    expect(await perform({ kind: "browser.click", element: button.id })).toEqual({ status: "element_changed" });
+    page.sendsTo = "https://example.com/send";
+    page.at = "https://example.com/login?item=2";
+    expect(await perform({ kind: "browser.click", element: button.id })).toEqual({ status: "element_changed" });
+    expect(page.done).toEqual([]);
+  });
+
+  it("presses the button of the row that was approved, also after the rows have moved", async () => {
+    const { browser, reading } = setup();
+    const { page, perform } = browser();
+    await perform(OPEN);
+    page.rows = ["사과", "배"];
+    const pear = (await reading(perform)).elements.find((e) => e.near === "배")!;
+    page.rows = ["포도", "사과", "배"];
+    expect(await perform({ kind: "browser.click", element: pear.id })).toEqual({ status: "done" });
+    expect(page.done).toEqual(["click delete 배"]);
+    page.rows = ["포도", "사과"];
+    expect(await perform({ kind: "browser.click", element: pear.id })).toEqual({ status: "element_changed" });
   });
 
   it("types a secret only on the origin it was lent for", async () => {

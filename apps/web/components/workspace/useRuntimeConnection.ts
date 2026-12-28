@@ -9,7 +9,7 @@
  * its own state; this hook is what writes into it on the runtime's behalf.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { ApprovalRequest, AutonomyLevel, SessionSummary, UIBlueprint } from "@particle/contracts";
+import type { ApprovalRequest, SessionSummary, UIBlueprint } from "@particle/contracts";
 import type { RuntimeCore } from "@particle/runtime-core";
 import type { DebugState } from "../DeveloperInspector";
 import { RuntimeClient, type ServerMessage } from "../../lib/runtimeClient";
@@ -24,8 +24,6 @@ export type ConnectionBody = {
   setApprovals: React.Dispatch<React.SetStateAction<ApprovalRequest[]>>;
   setBlueprint: React.Dispatch<React.SetStateAction<UIBlueprint>>;
   setCanUndo: React.Dispatch<React.SetStateAction<boolean>>;
-  setCanRedo: React.Dispatch<React.SetStateAction<boolean>>;
-  setAutonomy: React.Dispatch<React.SetStateAction<AutonomyLevel>>;
   setPresence: React.Dispatch<React.SetStateAction<Presence>>;
   setDebug: React.Dispatch<React.SetStateAction<DebugState>>;
   setPatternSugs: React.Dispatch<React.SetStateAction<Suggestion[]>>;
@@ -33,20 +31,16 @@ export type ConnectionBody = {
 };
 
 export function useRuntimeConnection(body: ConnectionBody) {
-  const { core, pushLog, addApprovals, setApprovals, setBlueprint, setCanUndo, setCanRedo, setAutonomy, setPresence, setDebug, setPatternSugs, setLearned } = body;
+  const { core, pushLog, addApprovals, setApprovals, setBlueprint, setCanUndo, setPresence, setDebug, setPatternSugs, setLearned } = body;
   const [mode, setMode] = useState<"local" | "connected">("local");
   const [connected, setConnected] = useState(false);
   const [otherSessions, setOtherSessions] = useState<SessionSummary[]>([]);
   const client = useRef<RuntimeClient | null>(null);
   /** Whether a runtime switch is already in flight; see toggleMode. */
-  const switching = useRef<object | null>(null);
-
-  /** Counts the frames that change what `readServer` reads; see there. */
-  const frames = useRef(0);
+  const switching = useRef(false);
 
   const handleServerMessage = useCallback(
     (m: ServerMessage) => {
-      if (m.kind === "ui_patch" || m.kind === "approval_asked" || m.kind === "approval_decided") frames.current++;
       if (m.kind === "ui_patch") {
         setBlueprint(m.blueprint);
         setCanUndo(true);
@@ -55,7 +49,6 @@ export function useRuntimeConnection(body: ConnectionBody) {
         setTimeout(() => setPresence("observing"), 600);
       } else if (m.kind === "world_state_changed") {
         setDebug((d) => ({ ...d, worldState: m.worldState }));
-        setAutonomy(m.worldState.autonomy.level);
       } else if (m.kind === "ai_presence_changed") {
         setPresence(m.state);
       } else if (m.kind === "pattern_suggestions") {
@@ -74,50 +67,17 @@ export function useRuntimeConnection(body: ConnectionBody) {
         pushLog(`approval ${m.decision} (server)`, m.decision === "approved" ? "morph" : "note");
       }
     },
-    [pushLog, addApprovals, setApprovals, setBlueprint, setCanUndo, setAutonomy, setPresence, setDebug, setPatternSugs, setLearned],
-  );
-
-  /**
-   * The body and the open questions as the runtime has them now. False when it could not be read.
-   *
-   * The socket only carries what happens while it is up, so this runs on connecting and again
-   * each time a dropped socket comes back.
-   */
-  const readServer = useCallback(
-    async (c: RuntimeClient): Promise<boolean> => {
-      try {
-        let heard: number;
-        let ui: UIBlueprint | null;
-        let open: ApprovalRequest[];
-        do {
-          // a frame that lands while the answer travels is newer than the answer: ask again
-          heard = frames.current;
-          [ui, open] = await Promise.all([c.getUI(), c.approvals()]);
-          if (client.current !== c) return true; // superseded while we waited
-        } while (heard !== frames.current);
-        setApprovals(open);
-        // Keeping what is on screen beats replacing it with nothing: the socket may still bring
-        // a patch this build can read, and an unreadable answer is a different thing from
-        // silence.
-        if (ui) setBlueprint(ui);
-        else pushLog("runtime answered with a body this build cannot read", "blocked");
-        return true;
-      } catch (err) {
-        if (client.current === c) pushLog(`could not reach runtime server (pnpm runtime) — ${whyNot(err)}`, "blocked");
-        return false;
-      }
-    },
-    [pushLog, setApprovals, setBlueprint],
+    [pushLog, addApprovals, setApprovals, setBlueprint, setCanUndo, setPresence, setDebug, setPatternSugs, setLearned],
   );
 
   const toggleMode = useCallback(async () => {
     // One switch at a time. `mode` is state, and the switch awaits the runtime's first answer
     // before it is written, so a second entry in that window still read "local", built a second
     // client over the first and left the first socket with nobody holding a handle to close it —
-    // two sockets pushing patches into one body.
+    // two sockets pushing patches into one body. It takes no user: the embedded body calls this
+    // from an effect, and React's strict mode runs a mount effect twice.
     if (switching.current) return;
-    const turn = {};
-    switching.current = turn;
+    switching.current = true;
     try {
       // approvals/audit are per-runtime; clear cross-mode state when switching runtimes.
       setApprovals([]);
@@ -125,37 +85,31 @@ export function useRuntimeConnection(body: ConnectionBody) {
         const c = new RuntimeClient(SESSION);
         client.current?.disconnect(); // never leave one open with nothing pointing at it
         client.current = c;
-        // What happens between the first read and the socket coming up reaches nobody, so the
-        // first time it opens counts as coming back too.
-        let missed = true;
-        c.connect(handleServerMessage, (open) => {
-          setConnected(open);
-          if (!open) missed = true;
-          else if (missed) {
-            missed = false;
-            void readServer(c).then((read) => { if (!read) missed = true; });
-          }
-        });
+        c.connect(handleServerMessage, setConnected);
         setMode("connected"); // committed before the await: nothing below changes it
-        await readServer(c);
+        try {
+          const fromServer = await c.getUI();
+          // Keeping what is on screen beats replacing it with nothing: the socket may still bring
+          // a patch this build can read, and an unreadable answer is a different thing from
+          // silence.
+          if (client.current !== c) return; // superseded while we waited
+          if (fromServer) setBlueprint(fromServer);
+          else pushLog("runtime answered with a body this build cannot read", "blocked");
+        } catch (err) {
+          pushLog(`could not reach runtime server (pnpm runtime) — ${whyNot(err)}`, "blocked");
+        }
       } else {
         client.current?.disconnect();
         client.current = null;
         setConnected(false);
         setMode("local");
         setBlueprint(core.current.getBlueprint(SESSION));
-        setCanUndo(core.current.canUndo(SESSION));
-        setCanRedo(core.current.canRedo(SESSION));
-        setAutonomy(core.current.getAutonomyLevel());
-        setPresence((p) => (p === "evaluating" ? "observing" : p)); // the server's verdict will not be drawn
-        // the core still holds these questions, and nothing else would ever show them again
-        setApprovals(core.current.approvalsFor(SESSION).filter((a) => a.status === "pending"));
         pushLog("switched to local runtime", "note");
       }
     } finally {
-      if (switching.current === turn) switching.current = null; // a remount may have started its own
+      switching.current = false;
     }
-  }, [mode, handleServerMessage, readServer, pushLog, core, setApprovals, setBlueprint, setCanUndo, setCanRedo, setAutonomy, setPresence]);
+  }, [mode, handleServerMessage, pushLog, core, setApprovals, setBlueprint]);
 
   // Multi-session view: while connected, poll the runtime's shape-level session summaries.
   useEffect(() => {
@@ -182,14 +136,6 @@ export function useRuntimeConnection(body: ConnectionBody) {
   toggleModeRef.current = toggleMode;
   useEffect(() => {
     if (AUTO_CONNECT) void toggleModeRef.current();
-    // Strict mode mounts, unmounts and mounts again before the first switch is answered. What is
-    // closed here has to stop counting as a switch in flight, or the second mount is turned away
-    // and the body says "server" with no socket behind it.
-    return () => {
-      client.current?.disconnect();
-      client.current = null;
-      switching.current = null;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

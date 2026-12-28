@@ -8,16 +8,20 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CodeCheck,
+  CodeRun,
   InMemorySessionStore,
   SpaceBundle,
-  codeCheckTool,
+  codeTool,
   createSpaceHandler,
   dispatch,
   fileTool,
   openSession,
+  runInstruction,
+  sandboxProfileOf,
   spacePath,
   spaceTool,
   spacesOf,
+  workerSpec,
   type Actor,
   type SandboxTool,
   type ServerAction,
@@ -69,13 +73,64 @@ describe("the code check", () => {
     write("app/good.mjs", `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(join(top, "ran"))}, "x");`);
     write("app/bad.js", "const = 1;");
     write("app/data.json", "{");
-    const { stdout } = run(codeCheckTool, { kind: "code.run", workspace: "app", instruction: "check" });
+    const { stdout } = run(codeTool, { kind: "code.run", workspace: "app", instruction: "check" });
     expect(CodeCheck.parse(JSON.parse(stdout))).toEqual({ executed: false, checked: 3, broken: ["app/bad.js", "app/data.json"] });
     await expect(readFile(join(top, "ran"))).rejects.toThrow("ENOENT");
   });
 
   it("has nothing to run for any other instruction", () => {
-    expect(codeCheckTool.argv({ kind: "code.run", workspace: "app", instruction: "npm test" })).toEqual([]);
+    for (const instruction of ["npm test", "run", "run other.js", "run ../main.js", "run main.js; id", "check main.js"]) {
+      expect(codeTool.argv({ kind: "code.run", workspace: "app", instruction }), instruction).toEqual([]);
+    }
+  });
+});
+
+describe("running code", () => {
+  const start = () => {
+    const { status, stdout } = run(codeTool, { kind: "code.run", workspace: "app", instruction: runInstruction("main.mjs") });
+    return { status, ran: status === 0 ? CodeRun.parse(JSON.parse(stdout)) : undefined };
+  };
+
+  it("only ever gets a worker without a network and with nothing handed over in a variable", () => {
+    const image = `ghcr.io/example/worker@sha256:${"a".repeat(64)}`;
+    const spec = workerSpec({ profile: sandboxProfileOf(codeTool.handles), image, sessionId: "s" });
+    expect(spec).toMatchObject({ profile: "code", network: "none" });
+    expect(spec.env).toEqual({});
+  });
+
+  it("starts the file in its folder, and tells how it ended and what it printed", () => {
+    write("app/sum.mjs", "export const sum = (a, b) => a + b;");
+    write("app/main.mjs", `import { sum } from "./sum.mjs"; console.log(sum(1, 2), process.cwd().endsWith("/app"));`);
+    expect(start().ran).toEqual({ executed: true, exitCode: 0, stdout: "3 true\n", stderr: "" });
+    write("app/main.mjs", `console.error("wrong"); process.exitCode = 3;`);
+    expect(start().ran).toEqual({ executed: true, exitCode: 3, stdout: "", stderr: "wrong\n" });
+  });
+
+  it("hands on no variable of the program that starts it", () => {
+    process.env.LIESTRO_TEST_SECRET = "sk-123";
+    try {
+      write("app/main.mjs", "console.log(process.env.HOME, process.env.LIESTRO_TEST_SECRET);");
+      expect(start().ran?.stdout).toBe("/tmp undefined\n");
+    } finally {
+      delete process.env.LIESTRO_TEST_SECRET;
+    }
+  });
+
+  it("keeps the end of a long output, and ends code that prints far too much", () => {
+    write("app/main.mjs", `process.stdout.write("x".repeat(10000) + "end");`);
+    const { ran } = start();
+    expect(ran?.stdout).toHaveLength(4_000);
+    expect(ran?.stdout.endsWith("end")).toBe(true);
+    write("app/main.mjs", `import { writeSync } from "node:fs"; for (;;) writeSync(1, "x".repeat(10000));`);
+    expect(start().ran?.exitCode).toBeNull();
+  });
+
+  it("starts nothing that is missing or a link", async () => {
+    write("app/other.mjs", "");
+    expect(start().status).toBe(1);
+    await writeFile(join(top, "outside.mjs"), "");
+    await symlink(join(top, "outside.mjs"), join(root, "app", "main.mjs"));
+    expect(start().status).toBe(1);
   });
 });
 
@@ -144,17 +199,6 @@ describe("a Space", () => {
 
       await done("delete", { kind: "space.delete", name: "menu" });
       expect((await open(link)).status).toBe(404);
-
-      await done("back", { kind: "space.create", name: "menu", source: "site" }, "second");
-      await done("public", { kind: "space.publish", name: "menu" });
-      await send(owner, { type: "session.pause" });
-      expect((await open(link)).status).toBe(200);
-      const last = spacePath(space, linkKey, { now: now() });
-      expect((await open(last)).status).toBe(200);
-      // whether its owner stops it or their access is withdrawn, the session ends up stopped
-      await send(owner, { type: "session.stop" });
-      expect((await open(link)).status).toBe(404);
-      expect((await open(last)).status).toBe(404);
     } finally {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));

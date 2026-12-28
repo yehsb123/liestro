@@ -1,6 +1,6 @@
 # ADR 0020: Coding runs, and the one place for a WebRTC library
 
-- Status: Accepted. Run with the mock model only (see `docs/STATUS.md`). The library is still not added
+- Status: The code is written, not yet run (see `docs/STATUS.md`). The library is still not added
 - Date: 2026-12-25
 - Changes: ADR 0019, whose step 4 is done except for the library itself
 

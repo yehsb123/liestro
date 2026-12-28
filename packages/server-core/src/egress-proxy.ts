@@ -7,8 +7,6 @@ import { isPublicHost } from "./policy";
 
 const IDLE_MS = 60_000;
 const CONNECT_MS = 10_000;
-/** How long a client has to hang up, once it was given all there is. */
-const LINGER_MS = 10_000;
 const MAX_CONNECTIONS = 256;
 
 export type EgressDecision = { ok: true; address: string } | { ok: false; reason: Exclude<EgressOutcome, "allowed"> };
@@ -50,7 +48,7 @@ export async function decideEgress(authority: string, resolve: Resolve = resolve
 
 /** Told of every attempt before anything is dialled. When it rejects, nothing is. */
 export type RecordEgress = (attempt: EgressAttempt) => Promise<void>;
-export type EgressOptions = { resolve?: Resolve; dial?: (address: string) => Socket; record?: RecordEgress; lingerMs?: number };
+export type EgressOptions = { resolve?: Resolve; dial?: (address: string) => Socket; record?: RecordEgress };
 /** For one session's proxy. Its list and its log cannot be left out. */
 export type SessionEgress = EgressOptions & { allows: Allows; record: RecordEgress };
 
@@ -110,19 +108,6 @@ export async function openEgressTunnel(path: string, host: string, options: Egre
   };
 }
 
-/**
- * End a connection without dropping what is still on its way to a slow reader. One that stops reading,
- * or never hangs up itself, is cut off: a tunnel would otherwise count as open for ever.
- */
-function endGently(client: Socket, lingerMs: number): void {
-  client.setTimeout(IDLE_MS, () => client.destroy());
-  client.end(() => {
-    client.resume(); // nobody reads it any more, and unread it would not notice the other end hang up
-    const timer = setTimeout(() => client.destroy(), lingerMs);
-    client.once("close", () => clearTimeout(timer));
-  });
-}
-
 export type EgressProxy = { readonly server: Server; close(): Promise<void> };
 
 /**
@@ -134,7 +119,7 @@ export type EgressProxy = { readonly server: Server; close(): Promise<void> };
  * The list is asked for each new connection. One that is open already goes on until it ends.
  */
 export function createEgressProxy(options: SessionEgress): EgressProxy {
-  const { allows, dial = dial443, lingerMs = LINGER_MS } = options;
+  const { allows, dial = dial443 } = options;
   const open = new Set<Duplex>();
   const server = createServer((_req, res) => {
     res.writeHead(403, { connection: "close" }).end();
@@ -145,10 +130,7 @@ export function createEgressProxy(options: SessionEgress): EgressProxy {
     open.add(client);
     client.on("close", () => open.delete(client));
     client.on("error", () => client.destroy());
-    const refuse = (status: string) => {
-      client.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
-      endGently(client as Socket, lingerMs); // a plain server's connections are sockets
-    };
+    const refuse = (status: string) => void client.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
 
     decideOnRecord(req.url ?? "", options, allows).then(
       (decision) => {
@@ -168,7 +150,7 @@ export function createEgressProxy(options: SessionEgress): EgressProxy {
         upstream.on("error", () => upstream.destroy());
         upstream.on("close", () => {
           open.delete(upstream);
-          if (connected) endGently(client as Socket, lingerMs);
+          if (connected) client.destroy();
           else refuse("502 Bad Gateway");
         });
         client.on("close", () => upstream.destroy());

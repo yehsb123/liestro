@@ -81,9 +81,9 @@ export function DeveloperInspector({ debug, lang = "en", openOn = "trace" }: { d
 
   return (
     <div className="devpanel">
-      <div className="devtabs" role="tablist">
+      <div className="devtabs">
         {tabs.map((t) => (
-          <button key={t.id} role="tab" aria-selected={tab === t.id} className={`devtab${tab === t.id ? " active" : ""}`} onClick={() => setTab(t.id)}>
+          <button key={t.id} className={`devtab${tab === t.id ? " active" : ""}`} onClick={() => setTab(t.id)}>
             {t.label}
           </button>
         ))}

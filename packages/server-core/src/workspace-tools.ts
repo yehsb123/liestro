@@ -3,11 +3,11 @@ import { WorkspacePath, type ServerAction } from "./actions";
 import type { SandboxTool } from "./docker-sandbox";
 
 /**
- * What a worker with a session's files in it can do: read, write and delete one, check code, and
- * pack a Space. They share one volume, so they are all `code` workers, without a network.
+ * What a worker with a session's files in it can do: read, write and delete one, check and run code,
+ * and pack a Space. They share one volume, so they are all `code` workers, without a network.
  *
  * Each is a node program of this package's own. Paths arrive as arguments and text on the input, and
- * neither is ever part of the program.
+ * neither is ever part of the program. Only `RUN_PROGRAM` starts code that a model wrote.
  */
 const ROOT = "/workspace";
 
@@ -118,7 +118,7 @@ export const fileTool: SandboxTool = {
   input: (action) => (action.kind === "file.write" ? action.text : ""),
 };
 
-/** The one instruction `code.run` takes for now. */
+/** Has `code.run` read the syntax of a folder, and run none of it. */
 export const CHECK_INSTRUCTION = "check";
 
 /** What a check found. `executed` says that none of the code was run to find it. */
@@ -150,17 +150,66 @@ const CHECK_PROGRAM = program(String.raw`
   console.log(JSON.stringify({ executed: false, checked, broken }));
 `);
 
+/** The files of a folder that can be started. */
+export const ENTRY_FILES = ["main.mjs", "main.js", "main.cjs"] as const;
+export type EntryFile = (typeof ENTRY_FILES)[number];
+/** The other instruction of `code.run`. It names the file, so an approval shows what is started. */
+export const runInstruction = (entry: EntryFile) => `run ${entry}`;
+
+const RUN_TIMEOUT_MS = 60_000;
+/** The end of each output is kept, because that is where an error is. */
+export const MAX_RUN_OUTPUT = 4_000;
+
 /**
- * Checks the code in a folder without running it. `CLAUDE.md` does not allow running what a model
- * wrote, so any other instruction is turned away and nothing happens.
+ * What came of running code. The code shares a worker with the program that writes this and could
+ * forge it, so it is only what the code says about itself. Nothing may be allowed because of it.
  */
-export const codeCheckTool: SandboxTool = {
-  name: "code-check",
+export const CodeRun = z
+  .object({
+    executed: z.literal(true),
+    /** null when it was ended, for taking too long, for printing too much or by a signal */
+    exitCode: z.number().int().nullable(),
+    stdout: z.string().max(MAX_RUN_OUTPUT),
+    stderr: z.string().max(MAX_RUN_OUTPUT),
+  })
+  .strict();
+export type CodeRun = z.infer<typeof CodeRun>;
+
+const RUN_PROGRAM = program(String.raw`
+  const { spawnSync } = require("node:child_process");
+  const top = await inside(join(root, given));
+  const entry = join(top, mode);
+  if (!(await lstat(entry)).isFile()) throw new Error("there is no such file to run");
+  const { status, error, stdout, stderr } = spawnSync(process.execPath, [entry], {
+    cwd: top,
+    // the worker holds no credentials; this leaves out whatever else its image may have set
+    env: { PATH: process.env.PATH, HOME: "/tmp" },
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    timeout: ${RUN_TIMEOUT_MS},
+    killSignal: "SIGKILL",
+    maxBuffer: ${MAX_PRINTED},
+  });
+  const end = (text) => (text || "").slice(-${MAX_RUN_OUTPUT});
+  console.log(JSON.stringify({ executed: true, exitCode: error ? null : status, stdout: end(stdout), stderr: end(stderr) }));
+`);
+
+/**
+ * Checks the code in a folder, or runs one file of it. Rule 1 of `CLAUDE.md` allows running what a
+ * model wrote only in a worker without a network and credentials. `code.run` belongs to the `code`
+ * profile, which is that worker, and a sandbox hands out none that it did not find isolated.
+ * Any other instruction is turned away and nothing happens.
+ */
+export const codeTool: SandboxTool = {
+  name: "code",
   handles: ["code.run"],
-  argv: (action) =>
-    action.kind === "code.run" && action.instruction.trim() === CHECK_INSTRUCTION
-      ? ["node", "-e", CHECK_PROGRAM, "check", action.workspace, ROOT]
-      : [],
+  argv: (action) => {
+    if (action.kind !== "code.run") return [];
+    const instruction = action.instruction.trim();
+    if (instruction === CHECK_INSTRUCTION) return ["node", "-e", CHECK_PROGRAM, "check", action.workspace, ROOT];
+    const entry = ENTRY_FILES.find((name) => instruction === runInstruction(name));
+    return entry ? ["node", "-e", RUN_PROGRAM, entry, action.workspace, ROOT] : [];
+  },
 };
 
 /** What a Space may be made of. No scripts: see `space-server.ts`. */

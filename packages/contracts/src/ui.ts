@@ -157,7 +157,6 @@ export const MORPH_HOLD_REASONS = [
   "protects_unsaved_state",
   "learned_preference",
   "structurally_impossible",
-  "autonomy_below_adaptive",
 ] as const;
 export type MorphHoldReason = (typeof MORPH_HOLD_REASONS)[number];
 
