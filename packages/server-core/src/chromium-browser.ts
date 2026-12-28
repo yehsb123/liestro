@@ -1,6 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import type { BrowserHost, BrowserPlugin, BrowserPluginManifest, BrowserRequest, OpenBrowser } from "./browser-plugin";
+import type { BrowserHost, BrowserPlugin, BrowserPluginManifest, BrowserPluginResult, BrowserRequest, OpenBrowser } from "./browser-plugin";
 import { canonicalJson } from "./digest";
 import { elementId, tellApart, type ElementLook, type PageElement, type PageReading } from "./element-target";
 import type { ExecutionAuthority } from "./execution";
@@ -18,8 +18,8 @@ const MAX_PAGE_TEXT = 100_000;
 
 /**
  * The parts of a Playwright `Page` and `ElementHandle` this package uses, named as Playwright names
- * them. Only `surroundings` is ours, so a launcher with the real ones has to add that. Playwright
- * itself is not a dependency here.
+ * them. Only `surroundings` and `again` are ours, so a launcher with the real ones has to add them.
+ * Playwright itself is not a dependency here.
  */
 export interface DriverPage {
   url(): string;
@@ -36,7 +36,11 @@ export interface DriverElement {
    * the row or list item around the element. Either is empty when there is none.
    */
   surroundings(): Promise<{ sendsTo: string; near: string }>;
-  click(options: { timeout: number }): Promise<void>;
+  /**
+   * `again` looks for the element that was approved once more. A driver that has to wait asks it right
+   * before it presses, and rejects with an `ElementChangedError` when the answer is not this element.
+   */
+  click(options: { timeout: number; again: () => Promise<DriverElement | undefined> }): Promise<void>;
   fill(text: string, options: { timeout: number }): Promise<void>;
 }
 
@@ -96,10 +100,11 @@ export class ChromiumPlugin implements BrowserPlugin {
         return { status: "done", ...(outputRef !== undefined ? { outputRef } : {}) };
       }
       if (action.kind !== "browser.click" && action.kind !== "browser.fill") return { status: "failed", reason: "unsupported" };
-      const element = await this.find(action.element, action.kind === "browser.fill" ? "field" : undefined);
+      const again = () => this.find(action.element, action.kind === "browser.fill" ? "field" : undefined);
+      const element = await again();
       if (!element) return { status: "element_changed" };
       if (action.kind === "browser.fill") await element.fill(action.text, { timeout: STEP_MS });
-      else await element.click({ timeout: STEP_MS });
+      else await element.click({ timeout: STEP_MS, again });
       this.remember();
       return { status: "done" };
     } catch (error) {
@@ -208,8 +213,9 @@ function isWebPage(raw: string): boolean {
 }
 
 /** The driver's own words may quote the page or what was typed, so only the kind of failure is kept. */
-function failure(error: unknown): { status: "failed"; reason: "timeout" | "unreachable" | "crashed" } {
+function failure(error: unknown): BrowserPluginResult {
   const name = error instanceof Error ? error.name : "";
+  if (name === "ElementChangedError") return { status: "element_changed" };
   return { status: "failed", reason: name === "TimeoutError" ? "timeout" : name === "UnreachableError" ? "unreachable" : "crashed" };
 }
 

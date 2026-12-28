@@ -61,6 +61,11 @@ class UnreachableError extends Error {
   override readonly name = "UnreachableError";
 }
 
+/** What would be pressed is not the element that was approved any more. Nothing was pressed. */
+class ElementChangedError extends Error {
+  override readonly name = "ElementChangedError";
+}
+
 type Waiting = { resolve: (result: unknown) => void; reject: (error: Error) => void; sessionId?: string };
 
 /**
@@ -333,13 +338,15 @@ class CdpElement implements DriverElement {
   /**
    * Press the element with the mouse, in its middle, and only while it is what lies there on top. That
    * is asked again once the mouse is over it, because a page may react to that by moving something.
+   * So is whether it is still the approved one, because it may have taken a while to come to the top.
    */
-  async click({ timeout }: { timeout: number }): Promise<void> {
+  async click({ timeout, again }: Parameters<DriverElement["click"]>[0]): Promise<void> {
     const deadline = Date.now() + timeout;
     for (;;) {
       const point = Point.parse(await this.call(WHERE_TO_CLICK));
       if (point) {
         await this.mouse("mouseMoved", point);
+        if (!(await this.isSame(await again()))) throw new ElementChangedError("the element changed before it was pressed");
         const still = Point.parse(await this.call(WHERE_TO_CLICK));
         if (still?.x === point.x && still.y === point.y) {
           await this.mouse("mousePressed", point);
@@ -356,14 +363,24 @@ class CdpElement implements DriverElement {
     if ((await this.call(FILL, [text], timeout)) !== true) throw new Error("the field cannot be filled in");
   }
 
+  /** The same words may be on another element by now, so it is not enough that there is one. */
+  private async isSame(other: DriverElement | undefined): Promise<boolean> {
+    if (other === this) return true;
+    if (!(other instanceof CdpElement)) return false;
+    return z.boolean().parse(await this.callWith(IS_SAME, [{ objectId: other.objectId }]));
+  }
+
   private async mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", point: { x: number; y: number }): Promise<void> {
     const button = type === "mouseMoved" ? {} : { button: "left", clickCount: 1 };
     await this.page.send("Input.dispatchMouseEvent", { type, ...point, ...button });
   }
 
   /** `source` is one of the functions below; what was approved goes in as an argument, never as code. */
-  private async call(source: string, values: readonly string[] = [], timeoutMs?: number): Promise<unknown> {
-    const args = values.map((value) => ({ value }));
+  private call(source: string, values: readonly string[] = [], timeoutMs?: number): Promise<unknown> {
+    return this.callWith(source, values.map((value) => ({ value })), timeoutMs);
+  }
+
+  private async callWith(source: string, args: readonly ({ value: string } | { objectId: string })[], timeoutMs?: number): Promise<unknown> {
     const params = { objectId: this.objectId, functionDeclaration: source, arguments: args, returnByValue: true };
     return answered(await this.page.send("Runtime.callFunctionOn", params, timeoutMs)).result.value;
   }
@@ -462,6 +479,10 @@ const GET_ATTRIBUTE = `function (name) {
 
 const INNER_TEXT = `function () {
   return String(this.innerText ?? this.textContent ?? "").slice(0, ${MAX_TEXT});
+}`;
+
+const IS_SAME = `function (other) {
+  return this === other;
 }`;
 
 const IS_VISIBLE = `function () {

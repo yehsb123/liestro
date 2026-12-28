@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   BROWSER_PROGRAM,
   CdpBrowser,
@@ -112,14 +112,30 @@ describe("the protocol of Chromium", () => {
     const points = [null, { x: 5, y: 5 }, { x: 9, y: 9 }, { x: 9, y: 9 }, { x: 9, y: 9 }];
     const { page, asked } = await open({ "Runtime.callFunctionOn": () => ({ result: { value: points[looks++] ?? null } }) });
     const [element] = await page.$$("button");
-    await element!.click({ timeout: 2_000 });
+    await element!.click({ timeout: 2_000, again: async () => element });
     const pressed = asked.filter((a) => a.method === "Input.dispatchMouseEvent" && a.params.type !== "mouseMoved");
     expect(pressed.map(({ params }) => [params.type, params.x])).toEqual([["mousePressed", 9], ["mouseReleased", 9]]);
 
     const covered = await open({ "Runtime.callFunctionOn": () => ({ result: { value: null } }) });
     const [under] = await covered.page.$$("button");
-    await expect(under!.click({ timeout: 0 })).rejects.toMatchObject({ name: "TimeoutError" });
+    await expect(under!.click({ timeout: 0, again: async () => under })).rejects.toMatchObject({ name: "TimeoutError" });
     expect(covered.methods()).not.toContain("Input.dispatchMouseEvent");
+  });
+
+  it("asks once more right before it presses, and does not press another element", async () => {
+    // it is covered at first, and by the time it is not, the approved id is nowhere or belongs to another button
+    for (const isElsewhere of [false, true]) {
+      let looks = 0;
+      const { page, methods } = await open({
+        "Runtime.callFunctionOn": ({ arguments: args }) => ({ result: { value: args[0]?.objectId ? false : looks++ ? { x: 5, y: 5 } : null } }),
+      });
+      const [element] = await page.$$("button");
+      const [other] = await page.$$("button");
+      const again = vi.fn(async () => (isElsewhere ? other : undefined));
+      await expect(element!.click({ timeout: 2_000, again })).rejects.toMatchObject({ name: "ElementChangedError" });
+      expect(again).toHaveBeenCalledTimes(1);
+      expect(methods().filter((m) => m === "Input.dispatchMouseEvent")).toHaveLength(1); // the mouse came, and did not press
+    }
   });
 
   it("types what it is given as a value, and never repeats it", async () => {

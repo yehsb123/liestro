@@ -4,7 +4,10 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BwrapBrowserWorkers, createBrowserLauncher, workerSpec } from "../index";
+import {
+  BwrapBrowserWorkers, ChromiumPlugin, createBrowserLauncher, workerSpec,
+  type BwrapBrowserDeps, type DriverPage, type PageReading, type ServerAction,
+} from "../index";
 import { createWorld } from "./world";
 
 /** A real Chromium with its own sandbox in a real worker. The paths are Debian's; without it this is skipped. */
@@ -27,8 +30,12 @@ afterAll(async () => {
 });
 
 describe.skipIf(!existsSync(CHROMIUM))("a real Chromium in a worker", () => {
-  const workersFor = (chromium: string) =>
-    new BwrapBrowserWorkers({ host: world.sandboxes, chromium, sessions: world.store, log: { add: async () => undefined } });
+  const workersFor = (chromium: string, egress: BwrapBrowserDeps["egress"] = {}) =>
+    new BwrapBrowserWorkers({ host: world.sandboxes, chromium, sessions: world.store, log: { add: async () => undefined }, egress });
+  const launch = async (sessionId: string, egress?: BwrapBrowserDeps["egress"]) => {
+    const spec = workerSpec({ profile: "browser", image: await world.sandboxes.image(), sessionId });
+    return createBrowserLauncher({ workers: workersFor(CHROMIUM, egress) }).launch({ sessionId, workerId: `b-${randomUUID()}`, spec });
+  };
 
   it("starts, and leaves nothing running", async () => {
     await workersFor(CHROMIUM).check();
@@ -46,6 +53,30 @@ describe.skipIf(!existsSync(CHROMIUM))("a real Chromium in a worker", () => {
     try {
       const going = page.goto("https://example.com/", { timeout: 15_000, waitUntil: "domcontentloaded" });
       await expect(going).rejects.toMatchObject({ name: "UnreachableError" });
+    } finally {
+      await close();
+    }
+  });
+
+  it("presses a button that was covered for a while, and not when it says something else by then", async () => {
+    const { page, close } = await launch(`it-${randomUUID()}`);
+    try {
+      for (const [later, expected, title] of [["Order 2", "done", "pressed Order 2"], ["Order 5", "element_changed", "shop"]] as const) {
+        const script = `const b = document.querySelector("button"); b.onclick = () => { document.title = "pressed " + b.textContent; };
+          setTimeout(() => { b.textContent = "${later}"; document.querySelector("div").remove(); }, 4000);`;
+        const html = `<title>shop</title><button>Order 2</button><div style="position:fixed;inset:0;background:white"></div><script>${script}</script>`;
+        await page.goto(`data:text/html,${encodeURIComponent(html)}`, { timeout: 15_000, waitUntil: "domcontentloaded" });
+        // the plugin acts on pages of the web only, and this one stands in for such a page
+        const shop: DriverPage = { url: () => "https://shop.example.com/", title: () => page.title(), goto: async () => undefined, $$: (s) => page.$$(s) };
+        const outputs: string[] = [];
+        const plugin = new ChromiumPlugin("s", shop, new Map(), async (text) => `out-${outputs.push(text)}`);
+        const perform = (action: ServerAction) => plugin.perform({ sessionId: "s", taskId: "t", action });
+        await perform({ kind: "browser.read" });
+        const [button] = (JSON.parse(outputs[0]!) as PageReading).elements;
+        expect(button?.label).toBe("Order 2");
+        expect(await perform({ kind: "browser.click", element: button!.id })).toEqual({ status: expected });
+        expect(await page.title()).toBe(title);
+      }
     } finally {
       await close();
     }

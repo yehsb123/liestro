@@ -18,7 +18,8 @@ after a new row the approved "second Delete" was the one of another row.
 - **What looks the same is told apart by its row first.** The words of the row or list item are added. Only where
   those are the same too do the place and the number of such elements count, so one more changes the id.
 - **160 bits instead of 96,** because the page chooses what goes in and could search for two with the same id.
-- When any of it changes, the answer is `element_changed` and nothing is pressed.
+- When any of it changes, the answer is `element_changed` and nothing is pressed. That is asked again right
+  before the press, because a button that is covered or disabled at first is waited for.
 
 ## Decision: the card
 
@@ -37,7 +38,8 @@ after a new row the approved "second Delete" was the one of another row.
   still open for one ends in `element_changed`.
 - A page whose address or row text changes by itself, such as "2 minutes ago", causes more `element_changed`.
   That fails on the safe side.
-- `DriverElement` has a method Playwright does not have, `surroundings`. A Playwright launcher has to add it.
+- `DriverElement` has a method Playwright does not have, `surroundings`, and its `click` is given `again`, the
+  way to ask for the element once more. A Playwright launcher has to add both.
 - Not covered: what a page's script does when a button is pressed. The address on the card is what the markup
   says. Labels are cut at 200 characters and addresses at 2,000, and what comes after is not compared.
 - `desktop.click` always shows the warning, because nothing reads a desktop's elements yet.

@@ -17,6 +17,8 @@ class FakePage implements DriverPage {
   readonly done: string[] = [];
   submit = "보내기";
   sendsTo = "https://example.com/send";
+  /** what the driver does before it presses, with its way to ask for the element again */
+  beforePress = async (_again: () => Promise<DriverElement | undefined>): Promise<void> => {};
   /** a list with a button in every row, and all the buttons look the same */
   rows: string[] = [];
   url = () => this.at;
@@ -37,7 +39,10 @@ class FakePage implements DriverPage {
       getAttribute: async (attribute) => attributes[attribute] ?? null,
       innerText: async () => text,
       isVisible: async () => true,
-      click: async () => void this.done.push(`click ${name}`),
+      click: async ({ again }) => {
+        await this.beforePress(again);
+        this.done.push(`click ${name}`);
+      },
       fill: async (typed) => void this.done.push(`fill ${name} ${typed}`),
     };
   }
@@ -92,6 +97,24 @@ describe("the Chromium plugin", () => {
     page.submit = "모두 삭제";
     expect(await perform({ kind: "browser.click", element: elements[1]!.id })).toEqual({ status: "element_changed" });
     expect(await perform({ kind: "browser.fill", element: elements[0]!.id, text: "x" })).toEqual({ status: "element_changed" });
+    expect(page.done).toEqual([]);
+  });
+
+  it("presses nothing when the element became another one while it could not be pressed", async () => {
+    const { browser, reading } = setup();
+    const { page, perform } = browser();
+    await perform(OPEN);
+    page.submit = "2개 주문";
+    const { elements } = await reading(perform);
+    const seen: boolean[] = [];
+    page.beforePress = async (again) => {
+      seen.push((await again()) !== undefined);
+      page.submit = "5개 주문";
+      seen.push((await again()) !== undefined);
+      throw Object.assign(new Error("5개 주문"), { name: "ElementChangedError" });
+    };
+    expect(await perform({ kind: "browser.click", element: elements[1]!.id })).toEqual({ status: "element_changed" });
+    expect(seen).toEqual([true, false]);
     expect(page.done).toEqual([]);
   });
 
