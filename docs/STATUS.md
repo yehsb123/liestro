@@ -2,6 +2,14 @@
 
 Updated at the end of each phase.
 
+## Two lines of work brought together (2026-12-28)
+
+`9b2c679` was written on a copy from before PR 1 and took the fixes, tests and documents of that PR back. Both are in
+the code again. Run with Docker Desktop on Windows 11:
+
+- A WebRTC library can connect here: `scripts/webrtc-loopback-test.mjs` with `werift@0.29.4` opens a data channel and
+  passes a message in `node:22-bookworm-slim`. The library is still not a dependency, and no adapter is written.
+
 ## Docker verified for the first time, and the review fixes (2026-12-25)
 
 Run on Windows 11 with Docker Desktop (WSL2). This replaces the two "not verified" notes below.
@@ -41,6 +49,112 @@ Known and not fixed:
 - A clock that is set back a few milliseconds, as happens in Docker Desktop, refused a login that was just issued. A
   test failed once so. A login may now be dated up to 5 seconds ahead of the clock. Approvals and isolation proofs
   are still compared with no margin.
+
+## werift loopback check (2026-12-28, by 입빈)
+
+- Installed `werift@0.29.4` in a scratch directory (not yet added to this repo) on Node v24.22.1:
+  install succeeded, MIT license confirmed from the installed package.
+- Two in-process peers produced an offer/answer with 2 host candidates each
+  (198.19.0.2 and an IPv6 host address; no 127.0.0.1 candidate), then both stayed in ICE
+  `checking` and the data channel never opened within 15s on this VM.
+- So the library loads and negotiates SDP here, but real ICE connectivity is still unproven
+  on this machine — the same class of VM network restriction as the bubblewrap failures.
+  The decisive test is on the owner's PC / Docker, or with a STUN/TURN server configured.
+
+## Verified again (2026-12-27, by 입빈)
+
+- `server-core` unit tests: **478 passed** (43 files), result file
+  `packages/server-core/test-results/unit-2026-12-27.json`.
+- `persistence` unit tests: **32 passed, 3 skipped**. Typecheck passed for both packages.
+- bubblewrap integration: **14 failed, 1 passed** (15 total, one more than before because the
+  `code.run` isolation case was added), all `bwrap: loopback: Failed RTM_NEWADDR: Operation not
+  permitted`. Isolation is still unproven on this machine, so a code run is still refused here.
+- The parity checklist in `docs/DESIGN_V2_VIRTUAL_SERVER.md` now uses this run as its unit-test
+  basis. No item has real-execution evidence yet, so completed items remain **0**.
+- The approved push to `yehsb123/liestro` had still not happened as of this entry.
+
+## Running code a model wrote (2026-12-26): see ADR 0024
+
+**Not verified, so not done.** The session that wrote this was refused pnpm. Neither the tests nor the typecheck
+have been run on it.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+pnpm test:integration:bwrap   # has to pass before a run can work on this machine
+```
+
+- The owner changed rule 1 of `CLAUDE.md`: model-written code may run in a worker without a network and credentials.
+- Written: `run main.mjs|js|cjs` in `codeTool` (was `codeCheckTool`), and the stage `running` of a coding run. 9 new
+  unit tests, and one in `bwrap.itest.ts` that has such code look for a network, credentials and the host's files.
+- Changed in an earlier test: the name `codeTool`, and more instructions that must do nothing.
+- **It will not run on this machine as it is.** The last isolation run on record failed 13 of 14, so no worker starts
+  and a run is refused.
+- Not changed: `.claude/agents/architecture-reviewer.md` still states the old rule. Writing to it was refused.
+
+## WebRTC, running code and the checklist: blocked (2026-12-26)
+
+**No code was changed and no test was run.** This session was refused pnpm, npm and the web.
+
+- WebRTC: no library is installed, and the questions of ADR 0019 are still open, so no adapter was written.
+- Running code: still closed by rule 1 of `CLAUDE.md` and by the isolation tests, 13 of 14 of which failed.
+- Checklist: the evidence in `docs/DESIGN_V2_VIRTUAL_SERVER.md` was behind the result files and now matches them.
+  No box became "yes".
+- Found: the isolation tests ran as root and failed all the same, so the cause may be a container and not
+  AppArmor. Openbox and xdotool are missing, so the desktop test cannot pass here even with isolation.
+
+## Screen runs, the judge, and the place for Skydive (2026-12-25): see ADR 0023
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm or to search the web.
+Neither the tests nor the typecheck have been run on it.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+```
+
+- Written: `judge.ts` and `screen-runs.ts` with 12 tests in `screen-runs.test.ts`, one case each in
+  `http-api.test.ts` and `owner-data.test.ts`, and `skydive.ts` in `@particle/persistence`.
+- Changed in code that was there: the API, the phone's page, export and erasure, and `server-main.ts` have
+  screen runs. `coding-runs.ts` exports `inTime`, and `judgeSteps` has a narrower type. No earlier test was changed.
+- Not there: Skydive itself. Nothing here says what it is, see the questions in the ADR.
+
+## Approvals that show the element (2026-12-25): see ADR 0021
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm. The 442 tests of
+`@particle/server-core` reported to pass before it have not been run again, and neither the new ones nor the
+typecheck have been run at all. No Chromium has read a page with the new ids.
+
+```bash
+pnpm --filter @particle/server-core typecheck
+pnpm --filter @particle/persistence typecheck
+pnpm --filter @particle/server-core test
+pnpm --filter @particle/persistence test
+```
+
+- Written in `@particle/server-core`: `element-target.ts` with 9 tests, and 2 cases in `chromium-browser.test.ts`.
+- Changed in code that was there: how `chromium-browser.ts` makes ids, `surroundings` in `cdp-browser.ts`,
+  `seen` on the approvals of a session's view, and the card on the phone's page.
+- The stand-in pages of two earlier tests got the new method. No earlier assertion was changed.
+
+## Reaching the server over Tailscale (2026-12-25): see ADR 0022
+
+**Not verified, so not done.** The session that wrote this was not allowed to run pnpm or `tailscale`, or to read
+the web. Neither the tests nor the typecheck have been run on it, and the commands in `docs/TAILSCALE.md` have
+not been compared with Tailscale's own documents.
+
+```bash
+pnpm typecheck
+pnpm test
+```
+
+- Written: `tailnetAddresses` in `front.ts` with 2 tests, `LIESTRO_TAILSCALE_HOST` in `server-main.ts` and the
+  compose file, and `docs/TAILSCALE.md`. No earlier test was changed.
+- To do once: follow `docs/TAILSCALE.md` in a real tailnet, up to an approval with a device's lock.
 
 ## Coding runs, and the place for a WebRTC library (2026-12-25): see ADR 0020
 

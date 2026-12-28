@@ -18,6 +18,7 @@ export const DataArea = z.enum([
   "push",
   "schedules",
   "coding_runs",
+  "screen_runs",
   "egress_log",
 ]);
 export type DataArea = z.infer<typeof DataArea>;
@@ -54,5 +55,7 @@ export const DATA_AREAS: Record<DataArea, AreaRule> = {
   schedules: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
   // the same, and the files a run wrote are in `files`
   coding_runs: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
+  // the same, and the pages a run read are in `task_output`
+  screen_runs: { owner: "user", writer: "api", zone: "control", backup: false, export: "content" },
   egress_log: { owner: "server", writer: "proxy", zone: "control", backup: false, export: "content" },
 };

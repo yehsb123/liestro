@@ -42,7 +42,7 @@ docker compose --profile server down     # 내리기. 데이터는 볼륨에 남
 |---|---|
 | 그 장비에서 직접 | http://localhost:3000 |
 | 클라우드 VM이나 다른 방의 서버 | `ssh -L 3000:localhost:3000 -L 8787:localhost:8787 <서버>` 를 켜 두고 http://localhost:3000 |
-| 폰에서 Liestro 서버 | `tls` 프로파일, 또는 사설망 프록시와 `LIESTRO_PUBLIC_URL`, `LIESTRO_SPACE_URL` |
+| 폰이나 다른 컴퓨터에서 Liestro 서버 | [Tailscale](TAILSCALE.md), `tls` 프로파일, 또는 다른 사설망 프록시와 `LIESTRO_PUBLIC_URL`, `LIESTRO_SPACE_URL` |
 
 Particle AI의 웹과 런타임에는 로그인이 없으므로 인터넷에 직접 열지 않습니다.
 

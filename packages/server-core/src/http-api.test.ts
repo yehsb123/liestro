@@ -9,6 +9,7 @@ import {
   InMemorySecretVault,
   MockChatModel,
   MockCoder,
+  MockJudge,
   MockPlanner,
   SecretValue,
   authenticate,
@@ -29,6 +30,7 @@ import {
   type DeviceView,
   type PushSubscriptionRecord,
   type Schedule,
+  type ScreenRunView,
   type SessionView,
 } from "./index";
 import { createAuthenticator } from "./integration/authenticator";
@@ -349,6 +351,38 @@ describe("the way in over HTTP", () => {
     await without.ask("POST", "/v1/sessions", { sessionId: "s" });
     expect((await without.ask("GET", "/v1/sessions/s/coding")).body).toEqual([]);
     expect((await without.ask("POST", "/v1/sessions/s/coding", request)).body).toEqual({ code: "coding_off" });
+  });
+
+  it("has a goal worked towards in the browser for the owner of a session, and for nobody else", async () => {
+    const calls: unknown[] = [];
+    const view = { id: "r", status: "waiting" } as ScreenRunView;
+    const answer = async (...about: unknown[]) => (calls.push(about), { ok: true as const, run: view });
+    const judge = new MockJudge();
+    const screenRuns: ApiDeps["screenRuns"] = {
+      runs: {
+        start: (id, input, { actor }) => answer("start", id, input, actor.id),
+        resume: (id, runId, { actor }, asked) => answer("resume", id, runId, actor.id, asked === judge),
+        cancel: async () => ({ ok: false, code: "wrong_task_status" }),
+        list: async () => [view],
+      },
+      judge: () => judge,
+    };
+    const { owner, stranger, kicked } = await setup(undefined, { screenRuns });
+    await owner.ask("POST", "/v1/sessions", { sessionId: "s" });
+    const path = "/v1/sessions/s/screen-runs";
+    const request = { goal: "Look.", url: "https://example.com/" };
+    expect(await owner.ask("POST", path, request)).toEqual({ status: 201, body: view });
+    expect((await owner.ask("POST", `${path}/r/continue`, {})).status).toBe(200);
+    expect(calls).toEqual([["start", "s", request, "owner"], ["resume", "s", "r", "owner", true]]);
+    expect(kicked).toContain("s");
+    expect(await owner.ask("POST", `${path}/r/cancel`, {})).toEqual({ status: 409, body: { code: "wrong_task_status" } });
+    expect((await owner.ask("GET", path)).body).toEqual([view]);
+    expect((await stranger.ask("GET", path)).status).toBe(404);
+
+    const without = (await setup()).owner;
+    await without.ask("POST", "/v1/sessions", { sessionId: "s" });
+    expect((await without.ask("GET", path)).body).toEqual([]);
+    expect((await without.ask("POST", path, request)).body).toEqual({ code: "screen_runs_off" });
   });
 
   it("takes a secret and never gives it back", async () => {

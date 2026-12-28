@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { StaticFiles, checkFront, type FrontSetup, type StaticFile } from "./index";
+import { StaticFiles, checkFront, presenceAddress, tailnetAddresses, type FrontSetup, type StaticFile } from "./index";
 
 const CSS: StaticFile = { name: "a.css", type: "text/css", content: "body { color: red }" };
 
@@ -90,5 +90,17 @@ describe("what stands in front of the server", () => {
     const plain = { ...sound, publicUrl: "http://192.168.0.5:8790" };
     expect(checkFront(plain).warnings).toHaveLength(2);
     expect(checkFront({ ...plain, push: false }).warnings).toHaveLength(1);
+  });
+
+  it("can be Tailscale, with two origins on one name and device locks that work", () => {
+    const at = tailnetAddresses("Liestro.tail1234.ts.net.");
+    expect(at).toEqual({ publicUrl: "https://liestro.tail1234.ts.net", spaceUrl: "https://liestro.tail1234.ts.net:8443" });
+    expect(checkFront({ listenHost: "127.0.0.1", ...at, push: true })).toEqual({ errors: [], warnings: [] });
+    expect(presenceAddress(at.publicUrl)).toEqual({ origin: at.publicUrl, rpId: "liestro.tail1234.ts.net" });
+  });
+
+  it("takes only a machine's full name in a tailnet", () => {
+    const wrong = ["", "liestro", "100.64.0.1", "tail1234.ts.net", "https://a.tail1234.ts.net", "a.tail1234.ts.net:443", "a.tail1234.ts.net.evil.test", "a.b.tail1234.ts.net", "-a.tail1234.ts.net"];
+    for (const host of wrong) expect(() => tailnetAddresses(host), host).toThrow(/LIESTRO_TAILSCALE_HOST/);
   });
 });

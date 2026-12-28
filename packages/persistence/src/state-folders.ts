@@ -13,6 +13,7 @@ export function stateFolders(stateDir: string) {
     secrets: join(control, "secrets"),
     schedules: join(control, "schedules"),
     coding: join(control, "coding"),
+    screenRuns: join(control, "screen-runs"),
     push: join(control, "push"),
     devices: join(control, "devices"),
     /** the public key of each device */

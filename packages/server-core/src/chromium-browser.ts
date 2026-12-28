@@ -1,7 +1,8 @@
 import type { KeyObject } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import type { BrowserHost, BrowserPlugin, BrowserPluginManifest, BrowserRequest, OpenBrowser } from "./browser-plugin";
-import { canonicalJson, digestOf } from "./digest";
+import { canonicalJson } from "./digest";
+import { elementId, tellApart, type ElementLook, type PageElement, type PageReading } from "./element-target";
 import type { ExecutionAuthority } from "./execution";
 import type { WorkerIdentity } from "./identity";
 import { MAX_ISOLATION_PROOF_TTL_MS, signIsolation } from "./isolation-proof";
@@ -17,7 +18,8 @@ const MAX_PAGE_TEXT = 100_000;
 
 /**
  * The parts of a Playwright `Page` and `ElementHandle` this package uses, named as Playwright names
- * them, so that a launcher can hand over the real ones. Playwright itself is not a dependency here.
+ * them. Only `surroundings` is ours, so a launcher with the real ones has to add that. Playwright
+ * itself is not a dependency here.
  */
 export interface DriverPage {
   url(): string;
@@ -29,6 +31,11 @@ export interface DriverElement {
   getAttribute(name: string): Promise<string | null>;
   innerText(): Promise<string>;
   isVisible(): Promise<boolean>;
+  /**
+   * `sendsTo` is the full address a link leads to or a button sends its form to, `near` the words of
+   * the row or list item around the element. Either is empty when there is none.
+   */
+  surroundings(): Promise<{ sendsTo: string; near: string }>;
   click(options: { timeout: number }): Promise<void>;
   fill(text: string, options: { timeout: number }): Promise<void>;
 }
@@ -36,14 +43,10 @@ export interface DriverElement {
 /** What a person can press or fill in. Only the page itself is looked at, not the frames in it. */
 const KINDS = {
   link: "a[href]",
-  button: "button, [role=button], input[type=submit], input[type=button]",
-  field: "input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select",
-} as const;
-type Kind = keyof typeof KINDS;
-
-export type PageElement = { id: string; kind: Kind; label: string; type?: string; target?: string };
-/** What a `browser.read` leaves in `task_output`. A page wrote all of it: data, never instructions. */
-export type PageReading = { url: string; title: string; text: string; elements: PageElement[] };
+  button: "button, [role=button], input[type=submit], input[type=button], input[type=image]",
+  field: "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]), textarea, select",
+} as const satisfies Record<ElementLook["kind"], string>;
+type Kind = ElementLook["kind"];
 
 /** Where each session's browser was last. In memory: an address can hold something private. */
 export interface BrowserPlaces {
@@ -57,8 +60,9 @@ export interface BrowserPlaces {
  * what was typed is gone then, and so is a sign-in the site made for one visit only. Other cookies are
  * in the profile, which the session's own volume holds.
  *
- * An element's id is made from what the element is. The same id is found again only while there is
- * the same element on the same page; otherwise the answer is `element_changed` and nothing is done.
+ * An element's id is made from what the element is, see `elementId`. The same id is found again only
+ * while there is the same element at the same address; otherwise the answer is `element_changed` and
+ * nothing is done.
  */
 export class ChromiumPlugin implements BrowserPlugin {
   readonly manifest: BrowserPluginManifest = {
@@ -142,44 +146,60 @@ export class ChromiumPlugin implements BrowserPlugin {
   private async read(): Promise<PageReading> {
     const [body] = await this.page.$$("body");
     const text = (await body?.innerText()) ?? "";
-    const elements = (await this.elements()).map(({ info }) => info);
-    return { url: this.page.url(), title: (await this.page.title()).slice(0, MAX_LABEL), text: text.slice(0, MAX_PAGE_TEXT), elements };
+    const { url, found } = await this.elements();
+    const elements = found.map(({ info }) => info);
+    return { url, title: (await this.page.title()).slice(0, MAX_LABEL), text: text.slice(0, MAX_PAGE_TEXT), elements };
   }
 
   private async find(id: string, kind?: Kind): Promise<DriverElement | undefined> {
-    return (await this.elements()).find(({ info }) => info.id === id && (!kind || info.kind === kind))?.element;
+    return (await this.elements()).found.find(({ info }) => info.id === id && (!kind || info.kind === kind))?.element;
   }
 
-  private async elements(): Promise<{ info: PageElement; element: DriverElement }[]> {
-    const { origin, pathname } = new URL(this.page.url());
-    const seen = new Map<string, number>();
-    const found: { info: PageElement; element: DriverElement }[] = [];
+  /** `url` is the address the ids were made with: the page may have moved on since. */
+  private async elements(): Promise<{ url: string; found: { info: PageElement; element: DriverElement }[] }> {
+    const url = this.page.url();
+    const visible = await this.visible();
+    const looks = tellApart(visible);
+    const found = visible.map(({ element }, i) => {
+      const look = looks[i]!;
+      return { info: { id: elementId(url, look), ...look }, element };
+    });
+    return { url, found };
+  }
+
+  private async visible(): Promise<{ look: ElementLook; near: string; element: DriverElement }[]> {
+    const visible: { look: ElementLook; near: string; element: DriverElement }[] = [];
     for (const kind of Object.keys(KINDS) as Kind[]) {
       for (const element of await this.page.$$(KINDS[kind])) {
-        if (found.length >= MAX_ELEMENTS) return found;
-        if (!(await element.isVisible())) continue;
-        const what = await describe(element, kind);
-        // two that look the same are told apart by their order
-        const look = digestOf("liestro.element.v1", { origin, pathname, ...what });
-        const nth = (seen.get(look) ?? 0) + 1;
-        seen.set(look, nth);
-        found.push({ info: { id: `e-${look.slice(0, 24)}-${nth}`, ...what }, element });
+        if (visible.length >= MAX_ELEMENTS) return visible;
+        if (await element.isVisible()) visible.push({ ...(await describe(element, kind)), element });
       }
     }
-    return found;
+    return visible;
   }
 }
 
 /** What a field holds is left out, since it may be a password. */
-async function describe(element: DriverElement, kind: Kind): Promise<Omit<PageElement, "id">> {
+async function describe(element: DriverElement, kind: Kind): Promise<{ look: ElementLook; near: string }> {
   const attribute = async (name: string) => (await element.getAttribute(name)) || undefined;
-  const written = kind === "field" ? undefined : (await element.innerText()).trim();
-  const label =
-    (await attribute("aria-label")) || written || (await attribute("placeholder")) || (await attribute("name")) ||
-    (kind === "button" ? await attribute("value") : undefined) || "";
+  const { sendsTo, near } = await element.surroundings();
+  let written = kind === "field" ? undefined : (await element.innerText()).trim();
+  // on an `input` that is a button, its value is what a person reads
+  if (kind === "button") written ||= (await attribute("value")) || (await attribute("alt"));
+  const called = await attribute("aria-label");
+  const label = (called || written || (await attribute("placeholder")) || (await attribute("name")) || "").slice(0, MAX_LABEL);
+  // a page can call a button something else than what is written on it
+  const text = called && written?.slice(0, MAX_LABEL);
   const type = await attribute("type");
-  const target = await attribute(kind === "link" ? "href" : kind === "button" ? "formaction" : "name");
-  return { kind, label: label.slice(0, MAX_LABEL), ...(type ? { type } : {}), ...(target ? { target } : {}) };
+  const target = kind === "field" ? await attribute("name") : sendsTo;
+  const look: ElementLook = {
+    kind,
+    label,
+    ...(text && text !== label ? { text } : {}),
+    ...(type ? { type } : {}),
+    ...(target ? { target } : {}),
+  };
+  return { look, near };
 }
 
 function isWebPage(raw: string): boolean {

@@ -15,6 +15,7 @@ import { DeviceName, deviceKey, devicesOf, noteDevice, type DeviceStore } from "
 import { Sha256 } from "./digest";
 import { callerFault, dispatch, openSession, recordRefusal } from "./dispatch";
 import type { EgressLog } from "./egress-policy";
+import { elementOf, elementsSeen, type ElementSeen } from "./element-target";
 import { GMAIL_ORIGIN, GMAIL_REF, SignInAnswer, type GoogleSignIn } from "./google-sign-in";
 import { isVerifiedOwner, type Authenticated, type SignedIdentity } from "./identity";
 import type { NoticeHub } from "./notifications";
@@ -25,6 +26,8 @@ import type { SessionStore } from "./ports";
 import { PRESENCE_TTL_MS, createPresenceChallenges, type ConfirmPresence } from "./presence";
 import type { RevocationResult } from "./revocation";
 import { createSchedule, type ScheduleStore } from "./schedules";
+import type { Judge } from "./judge";
+import type { ScreenRunResult, ScreenRuns } from "./screen-runs";
 import { SecretInfo, SecretValue, type SecretBroker } from "./secrets";
 import { spacesOf } from "./space-server";
 import { SessionState, isFinished, type Actor, type ServerSession, type TaskStatus } from "./state";
@@ -45,6 +48,8 @@ export type SessionView = {
     taskId: string; action: ServerAction; target: string; risk: RiskLevel; reasonSummary: string; askedBy: string; expiresAt: string;
     /** names exactly this question. A yes has to send it back, and the person's device has to sign it. */
     digest: string;
+    /** The element the action is for, as the browser read it. Null when that is not known, missing when there is none. */
+    seen?: ElementSeen | null;
   }[];
   tasks: {
     id: string; action: ServerAction; risk: RiskLevel; status: TaskStatus; reasonSummary: string; askedBy: string;
@@ -83,6 +88,18 @@ export function sessionView(state: SessionState): SessionView {
   };
 }
 
+/** The same with what each approval would press or fill in, looked up in what the browser has read. */
+export async function sessionViewWithElements(state: SessionState, readOutput: ApiDeps["readOutput"]): Promise<SessionView> {
+  const view = sessionView(state);
+  const ids = view.approvals.flatMap(({ action }) => elementOf(action) ?? []);
+  const seen = await elementsSeen(state, ids, readOutput);
+  const approvals = view.approvals.map((approval) => {
+    const id = elementOf(approval.action);
+    return id === undefined ? approval : { ...approval, seen: seen.get(id) ?? null };
+  });
+  return { ...view, approvals };
+}
+
 export type ApiDeps = {
   sessions: SessionStore;
   authenticate: (credential: unknown) => Promise<Authenticated>;
@@ -96,6 +113,8 @@ export type ApiDeps = {
   planner: (owner: Actor) => Planner;
   /** without it nobody is offered to have code written */
   coding?: { runs: Pick<CodingRuns, "start" | "resume" | "cancel" | "list">; coder: (owner: Actor) => Coder };
+  /** without it nobody is offered to have a goal worked towards in the browser */
+  screenRuns?: { runs: Pick<ScreenRuns, "start" | "resume" | "cancel" | "list">; judge: (owner: Actor) => Judge };
   schedules: ScheduleStore;
   secrets: SecretBroker;
   sharing: DesktopSharing;
@@ -172,6 +191,7 @@ function refusal(code: RefusalCode): Reply {
 
 const DATA_OFF: Reply = { status: 409, body: { code: "data_off" } };
 const CODING_OFF: Reply = { status: 409, body: { code: "coding_off" } };
+const SCREEN_RUNS_OFF: Reply = { status: 409, body: { code: "screen_runs_off" } };
 const GOOGLE_OFF: Reply = { status: 409, body: { code: "google_off" } };
 
 class BadRequest extends Error {
@@ -244,11 +264,12 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     const state = await owned(call, sessionId);
     return state ? answer(state) : refusal("session_not_found");
   };
+  const viewed = async (state: SessionState): Promise<Reply> => ok(await sessionViewWithElements(state, deps.readOutput));
   const send = async (call: Call, sessionId: string, command: unknown): Promise<Reply> => {
     const saved = await dispatch(sessions, sessionId, command, contextOf(call));
     if (!saved.ok) return refusal(saved.code);
     kick(sessionId);
-    return ok(sessionView(saved.state));
+    return viewed(saved.state);
   };
   /** Only a plain yes counts, and without anybody to ask there is none. */
   const present = async (actor: Actor, assertion: unknown, challenge: string): Promise<boolean> =>
@@ -278,7 +299,7 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     if (!(await present(call.actor, assertion, digest))) return refuse("presence_required");
     return send(call, sessionId, { type: "approval.approve", taskId, digest });
   };
-  const codingAnswer = (id: string, result: CodingResult, status = 200): Reply => {
+  const runAnswer = (id: string, result: CodingResult | ScreenRunResult, status = 200): Reply => {
     if (!result.ok) return refusal(result.code);
     kick(id);
     return { status, body: result.run };
@@ -302,7 +323,7 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const ready = await dispatch(sessions, sessionId, { type: "session.ready" }, { now: clock(), actor: await deps.system() });
       return ready.ok ? { status: 201, body: sessionView(ready.state) } : refusal(ready.code);
     },
-    "GET /v1/sessions/:a": (call, id) => withOwned(call, id, (state) => ok(sessionView(state))),
+    "GET /v1/sessions/:a": (call, id) => withOwned(call, id, viewed),
     "POST /v1/sessions/:a/pause": simple("session.pause"),
     "POST /v1/sessions/:a/resume": simple("session.resume"),
     "POST /v1/sessions/:a/stop": simple("session.stop"),
@@ -368,15 +389,30 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const input = await call.body(z.unknown());
       if (!deps.coding) return CODING_OFF;
       const { runs, coder } = deps.coding;
-      return codingAnswer(id, await runs.start(id, input, contextOf(call), coder(call.actor)), 201);
+      return runAnswer(id, await runs.start(id, input, contextOf(call), coder(call.actor)), 201);
     },
     "POST /v1/sessions/:a/coding/:b/continue": async (call, id, runId) => {
       if (!deps.coding) return CODING_OFF;
       const { runs, coder } = deps.coding;
-      return codingAnswer(id, await runs.resume(id, runId, contextOf(call), coder(call.actor)));
+      return runAnswer(id, await runs.resume(id, runId, contextOf(call), coder(call.actor)));
     },
     "POST /v1/sessions/:a/coding/:b/cancel": async (call, id, runId) =>
-      deps.coding ? codingAnswer(id, await deps.coding.runs.cancel(id, runId, contextOf(call))) : CODING_OFF,
+      deps.coding ? runAnswer(id, await deps.coding.runs.cancel(id, runId, contextOf(call))) : CODING_OFF,
+
+    "GET /v1/sessions/:a/screen-runs": (call, id) =>
+      withOwned(call, id, async () => ok((await deps.screenRuns?.runs.list(id)) ?? [])),
+    "POST /v1/sessions/:a/screen-runs": async (call, id) => {
+      const input = await call.body(z.unknown());
+      return deps.screenRuns ? runAnswer(id, await deps.screenRuns.runs.start(id, input, contextOf(call)), 201) : SCREEN_RUNS_OFF;
+    },
+    /** Has the page judged, and answers before the judge has. */
+    "POST /v1/sessions/:a/screen-runs/:b/continue": async (call, id, runId) => {
+      if (!deps.screenRuns) return SCREEN_RUNS_OFF;
+      const { runs, judge } = deps.screenRuns;
+      return runAnswer(id, await runs.resume(id, runId, contextOf(call), judge(call.actor)));
+    },
+    "POST /v1/sessions/:a/screen-runs/:b/cancel": async (call, id, runId) =>
+      deps.screenRuns ? runAnswer(id, await deps.screenRuns.runs.cancel(id, runId, contextOf(call))) : SCREEN_RUNS_OFF,
 
     "GET /v1/schedules": async ({ actor }) => ok((await schedules.list()).filter((s) => s.ownerId === actor.id)),
     "POST /v1/sessions/:a/schedules": async (call, id) => {

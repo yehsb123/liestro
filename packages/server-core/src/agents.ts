@@ -43,7 +43,7 @@ Actions:
 {"kind":"file.read","path"} {"kind":"file.write","path","text"} {"kind":"file.delete","path"}
 {"kind":"memory.search","query","about"?} {"kind":"memory.save","text","about"?} with about {"kind":"person"|"group","name"}
 {"kind":"browser.open","url"} {"kind":"browser.read"} {"kind":"browser.click","element"} {"kind":"browser.fill","element","text"}
-{"kind":"code.run","workspace","instruction":"${CHECK_INSTRUCTION}"} checks the syntax of the code in a folder; code is never run
+{"kind":"code.run","workspace","instruction":"${CHECK_INSTRUCTION}"} checks the syntax of the code in a folder and runs none of it
 {"kind":"space.create","name","source"} packs a folder of static HTML and CSS with an index.html; scripts do not run
 {"kind":"space.publish","name"} {"kind":"space.delete","name"}
 Paths are relative to the workspace. To write code, write its files and then check their folder.

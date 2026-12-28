@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   BwrapConnectorHost,
   CONNECTOR_TOOL,
+  CodeRun,
   DockerCli,
   DockerSandboxHost,
   EncryptedSecretBroker,
@@ -16,11 +17,14 @@ import {
   SecretValue,
   bwrapCandidate,
   cgroupLimits,
+  codeTool,
   dockerCandidate,
+  fileTool,
   memoryTool,
   reconcile,
   revokeAccess,
   runConnector,
+  runInstruction,
   selectSandbox,
   verifyAuditChain,
   workerSpec,
@@ -197,6 +201,53 @@ describe("a real bubblewrap worker", () => {
     } finally {
       overTcp.close();
       overSocket.close();
+    }
+  });
+
+  it("runs code a model wrote, which finds no network, no credentials and nothing of the host", async () => {
+    const sessionId = newSession();
+    const people = await world.openFor(sessionId);
+    const hostFile = join(folder, "host-file-for-code");
+    await writeFile(hostFile, "only on the host", { mode: 0o644 });
+    let connections = 0;
+    const service = createServer((socket) => ((connections += 1), socket.end()));
+    process.env.LIESTRO_IT_SECRET = "sk-123";
+    try {
+      await listen(service, { port: 0, host: "127.0.0.1" });
+      const address = service.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      // it does answer the host, so a "blocked" below means something
+      expect(await reaches(port)).toBe(true);
+      await until("the listener has seen the test itself", async () => connections === 1);
+
+      const text = `
+        import { existsSync, readdirSync } from "node:fs";
+        import { connect } from "node:net";
+        const reach = (port, host) => new Promise((resolve) => {
+          const socket = connect({ port, host, timeout: 3000 });
+          const end = (how) => () => (socket.destroy(), resolve(how));
+          socket.once("connect", end("open")).once("timeout", end("blocked")).once("error", end("blocked"));
+        });
+        const network = [await reach(${port}, "127.0.0.1"), await reach(443, "1.1.1.1"), await reach(80, "169.254.169.254")];
+        const env = Object.keys(process.env).sort();
+        console.log(JSON.stringify({ network, env, hostFile: existsSync(${JSON.stringify(hostFile)}), workspace: readdirSync("/workspace") }));
+      `;
+      await people.ready("write-main", { kind: "file.write", path: "app/main.mjs", text });
+      expect(await world.run(sessionId, "write-main", fileTool)).toBe("ok");
+      await people.ready("run-main", { kind: "code.run", workspace: "app", instruction: runInstruction("main.mjs") });
+      expect(await world.run(sessionId, "run-main", codeTool)).toBe("ok");
+
+      const found = CodeRun.parse(JSON.parse(world.outputs.get("run-main") ?? ""));
+      evidence("what code a model wrote finds in its worker", found);
+      expect(found).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(JSON.parse(found.stdout)).toEqual({
+        network: ["blocked", "blocked", "blocked"], env: ["HOME", "PATH"], hostFile: false, workspace: ["app"],
+      });
+      expect(connections).toBe(1);
+      expect(await world.sandboxes.list()).toEqual([]);
+    } finally {
+      delete process.env.LIESTRO_IT_SECRET;
+      service.close();
     }
   });
 

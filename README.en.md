@@ -1,5 +1,9 @@
 # Liestro
 
+<p align="center">
+  <img src="docs/assets/liestro-doom.gif" width="320" alt="Doom, the mascot of Liestro: a robot in a green cloak holding three balloons">
+</p>
+
 Liestro is an open-source project that gives each person an isolated server of their own, where AI agents do the work they are handed. You give the work, and approve the risky parts, from your phone. Its mascot is called Doom.
 
 What you can use today is **Particle AI**, the project Liestro grew out of. It notices situations such as a server error or a repeated action, reshapes the workspace around them, and lets you undo every change. The personal server and the phone page are still being built, and none of this is ready for production.
@@ -56,11 +60,14 @@ As of 25 December 2026.
 | Server browser | In development. A real Chromium has opened and read pages |
 | Signing in to Gmail | In development. Not tried with a real Google account yet |
 | Virtual desktop | In development. The server makes the picture; what sends it to a phone is missing, so it cannot be watched yet |
-| Coding agent, small web apps (Spaces) | In development. Syntax checks and pages without scripts |
+| Coding agent | In development. Writes files, checks their syntax and runs them in an isolated worker without a network or credentials. Every run needs your approval |
+| Working towards a goal in the browser | In development. You have each page judged and approve each action. Not tried with a real model yet |
+| Small web apps (Spaces) | In development. Pages without scripts |
+| Access over Tailscale | In development. The [setup guide (Korean)](docs/TAILSCALE.md) is written, but not tried in a real tailnet |
 
 ## Safety
 
-- A model only emits validated interface data. Code a model wrote is never run.
+- The runtime and the UI never run code a model wrote and take validated data only. Only what a coding agent wrote is run, in an isolated worker without a network or credentials, and each run needs your approval.
 - Risky work, such as deleting a file or pressing a button, starts only after you approve it.
 - Every decision is recorded and every change to the workspace can be undone.
 - By default the sensors send shape only, such as host names and counts. Reading a page or a screen has to be turned on.

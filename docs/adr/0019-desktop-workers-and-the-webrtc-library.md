@@ -35,3 +35,18 @@
 - The desktop is empty: nothing is started on it but the window manager.
 - A viewer may wait up to two seconds for the first whole picture, because nobody can ask ffmpeg for one.
 - `desktop.*` tasks of an agent still have no executor.
+
+## Checked (2026-12-27, by 입빈)
+
+- `werift@0.29.4` is the latest release (published 2026-12-12), MIT licensed, and declares
+  `engines.node >= 22`. The Docker images already use `node:22-bookworm-slim`, so the floor fits
+  there; the root `package.json` engines (`>=20.12`) would have to rise to `>=22` when it is added.
+- The published package has no `preinstall`/`install`/`postinstall`/`prepare` script, so
+  `pnpm.onlyBuiltDependencies` (currently only `esbuild`) does not need a new entry for it.
+  Its runtime dependencies are `buffer`, `mediabunny`, `multicast-dns` and `@types/multicast-dns`.
+- It is pure TypeScript with a browser-compatible `RTCPeerConnection` and packet-level RTP
+  (`track.onReceiveRtp`, `sender.sendRtp`), which matches the worker giving whole VP8 RTP packets.
+- Still open before/while adding: open advisories for it and its dependencies, whether its sender
+  `getParameters`/`setParameters` satisfy `RtcSender` as-is, and whether it rewrites SSRC and
+  payload type to the negotiated values. Those need the package installed and a loopback test,
+  not more reading.

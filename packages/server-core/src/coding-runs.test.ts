@@ -93,6 +93,8 @@ const answers = (...given: unknown[]): Coder & { seen: CodingTask[] } => {
   return { seen, write: async (task) => (seen.push(task), given.shift()) };
 };
 const check = (checked: number, broken: string[] = []) => ({ executed: false, checked, broken });
+const MAIN = { path: "main.mjs", text: 'import "./sum.js";\n' };
+const ran = (exitCode: number | null, stderr = "") => ({ executed: true, exitCode, stdout: "", stderr });
 
 describe("a coding run", () => {
   it("writes its files as an agent, checks them with the owner's yes, and says that nothing was run", async () => {
@@ -136,6 +138,75 @@ describe("a coding run", () => {
     expect(coder.seen[1]).toMatchObject({ files: [broken], broken: ["app/sum.js"] });
     expect(await view(coding)).toMatchObject({ status: "stopped", reason: "too_many_rounds" });
     expect(await coding.resume("s", id, context, coder)).toEqual({ ok: false, code: "wrong_task_status" });
+  });
+
+  it("runs its main file after the check, only with the owner's yes, and says that it was run", async () => {
+    const { make, start, reaches, work, waiting, view } = await setup();
+    const coding = make();
+    await start(coding, answers([SUM, MAIN]));
+    await reaches(coding, "writing");
+    await work(coding);
+    await work(coding, check(2));
+    expect(await view(coding)).toMatchObject({ status: "running", executed: false });
+    expect(await waiting()).toMatchObject([
+      { status: "awaiting_approval", action: { kind: "code.run", workspace: "app", instruction: "run main.mjs" } },
+    ]);
+    await work(coding, ran(0));
+    expect(await view(coding)).toMatchObject({ status: "done", executed: true, exitCode: 0 });
+  });
+
+  it("runs nothing that is broken or that its owner refused", async () => {
+    const broken = await setup();
+    let coding = broken.make();
+    await broken.start(coding, answers([SUM, MAIN]));
+    await broken.reaches(coding, "writing");
+    await broken.work(coding);
+    await broken.work(coding, check(2, ["app/sum.js"]));
+    expect(await broken.view(coding)).toMatchObject({ status: "waiting", reason: "broken_files", executed: false });
+    expect(await broken.waiting()).toEqual([]);
+
+    const no = await setup();
+    coding = no.make();
+    await no.start(coding, answers([SUM, MAIN]));
+    await no.reaches(coding, "writing");
+    await no.work(coding);
+    await no.work(coding, check(2));
+    await no.send(owner, { type: "approval.reject", taskId: (await no.waiting())[0]!.id });
+    await coding.advance();
+    expect(await no.view(coding)).toMatchObject({ status: "stopped", reason: "not_allowed", executed: false });
+  });
+
+  it("gives a run that failed back to the coder when the owner says so, with what it printed", async () => {
+    const { make, start, reaches, work, view, context } = await setup();
+    const coding = make();
+    const coder = answers([SUM, MAIN], [SUM], [SUM]);
+    const id = await start(coding, coder);
+    for (let round = 1; round <= MAX_CODING_ROUNDS; round += 1) {
+      await reaches(coding, "writing");
+      expect(await view(coding)).toMatchObject({ round, executed: false });
+      await work(coding);
+      await work(coding, check(2));
+      await work(coding, ran(1, "wrong sum"));
+      if (round === MAX_CODING_ROUNDS) break;
+      expect(await view(coding)).toMatchObject({ status: "waiting", reason: "failed_run", exitCode: 1, canContinue: true });
+      expect((await coding.resume("s", id, context, coder)).ok).toBe(true);
+    }
+    expect(coder.seen[0]).not.toHaveProperty("ran");
+    expect(coder.seen[1]).toMatchObject({ ran: { exitCode: 1, stderr: "wrong sum" } });
+    expect(await view(coding)).toMatchObject({ status: "stopped", reason: "too_many_rounds" });
+  });
+
+  it("does not take a run for a success that it cannot read", async () => {
+    for (const found of ["nothing", check(2), { ...ran(0), more: 1 }]) {
+      const { make, start, reaches, work, view } = await setup();
+      const coding = make();
+      await start(coding, answers([SUM, MAIN]));
+      await reaches(coding, "writing");
+      await work(coding);
+      await work(coding, check(2));
+      await work(coding, found);
+      expect(await view(coding)).toMatchObject({ status: "stopped", reason: "unreadable_run", executed: false });
+    }
   });
 
   it("goes on after a restart without submitting anything twice", async () => {
@@ -314,5 +385,10 @@ describe("a coder", () => {
     expect(await coder.write(task, new AbortController().signal)).toEqual([SUM]);
     expect(asked).toContain(JSON.stringify({ path: "sum.js", broken: true, text: SUM.text }));
     expect(asked).toContain(JSON.stringify({ path: "old.js", broken: true }));
+    expect(asked).not.toContain("THE LAST RUN");
+
+    const failed = { executed: true as const, exitCode: 1, stdout: "", stderr: "wrong sum" };
+    await coder.write({ ...task, ran: failed }, new AbortController().signal);
+    expect(asked).toContain(`THE LAST RUN:\n${JSON.stringify(failed)}`);
   });
 });

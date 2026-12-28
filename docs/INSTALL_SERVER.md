@@ -10,6 +10,7 @@ Docker로 띄우려면 [`DOCKER.md`](DOCKER.md)를 봅니다.
 - Node 20.12 이상(`/usr/bin/node`), pnpm, Postgres
 - `bubblewrap`, `curl`, `ca-certificates`
 - cgroup v2를 쓰는 리눅스
+- 데스크톱을 쓰거나 격리 테스트를 전부 통과시키려면 `xvfb`, `openbox`, `ffmpeg`(libvpx 포함), `xdotool`
 
 Node는 `/usr` 아래에 있어야 합니다. Worker에게는 호스트의 `/usr` 만 보입니다. Gmail과 GitHub 호출은 데비안과
 우분투의 인증서 위치(`/etc/ssl/certs/ca-certificates.crt`)를 씁니다.
@@ -57,8 +58,8 @@ sudo journalctl -u liestro -n 20
 
 ## 처음 연결
 
-1. 로그에 나온 주소를 10분 안에 추가할 기기에서 엽니다. 폰에서 열려면 먼저 [`CDN_AND_PROXY.md`](CDN_AND_PROXY.md)
-   대로 주소를 정해야 합니다.
+1. 로그에 나온 주소를 10분 안에 추가할 기기에서 엽니다. 폰이나 다른 컴퓨터에서 열려면 먼저
+   [`TAILSCALE.md`](TAILSCALE.md)나 [`CDN_AND_PROXY.md`](CDN_AND_PROXY.md)대로 주소를 정해야 합니다.
 2. 화면 위쪽의 "화면 잠금 등록"을 누릅니다. 기기를 추가한 뒤 10분 안에만 됩니다. 승인, 기기 추가, 전체
    내보내기와 삭제는 이 잠금으로 본인 확인을 합니다. 10분이 지났거나 이 기능이 생기기 전에 추가한 기기는 끊고
    다시 추가합니다.
