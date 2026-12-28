@@ -59,6 +59,14 @@ class TimeoutError extends Error {
 /** The proxy had no way there: the host is not on the session's list, or it does not answer. */
 class UnreachableError extends Error {
   override readonly name = "UnreachableError";
+
+  constructor(
+    message: string,
+    /** The browser never got through to the host it was sent to, so no site was asked for anything. */
+    readonly nothingSent: boolean,
+  ) {
+    super(message);
+  }
 }
 
 /** What would be pressed is not the element that was approved any more. Nothing was pressed. */
@@ -184,6 +192,9 @@ export class CdpConnection {
   }
 }
 
+/** Whether the proxy ever let this browser through to a host. Without a proxy that can tell, it may have. */
+export type LetThrough = (host: string) => boolean;
+
 /** One tab. `start` has to be awaited before anything else is asked of it. */
 class CdpPage implements DriverTab {
   private frameId = "";
@@ -199,6 +210,7 @@ class CdpPage implements DriverTab {
     private readonly connection: CdpConnection,
     readonly sessionId: string,
     readonly targetId: string,
+    private readonly letThrough: LetThrough,
   ) {}
 
   send(method: string, params: object = {}, timeoutMs?: number): Promise<unknown> {
@@ -257,7 +269,10 @@ class CdpPage implements DriverTab {
     const deadline = Date.now() + timeout;
     // what Chromium says went wrong may quote the address, which may hold something private
     const { loaderId, errorText } = Navigated.parse(await this.send("Page.navigate", { url }, timeout));
-    if (errorText === "net::ERR_TUNNEL_CONNECTION_FAILED") throw new UnreachableError("the page could not be reached");
+    if (errorText === "net::ERR_TUNNEL_CONNECTION_FAILED") {
+      // a host that was let through may have led on to another one, and that is not told apart here
+      throw new UnreachableError("the page could not be reached", !this.letThrough(new URL(url).hostname));
+    }
     if (errorText) throw new Error("the page could not be opened");
     if (loaderId === undefined) return; // only the part after the # is another
     // a page may lead on to the next one before it is there itself
@@ -392,12 +407,15 @@ export class CdpBrowser implements DriverContext {
   private readonly starting: Promise<void>[] = [];
   private onPage?: (page: DriverTab) => void;
 
-  private constructor(private readonly connection: CdpConnection) {
+  private constructor(
+    private readonly connection: CdpConnection,
+    private readonly letThrough: LetThrough,
+  ) {
     connection.on((event) => this.hear(event));
   }
 
-  static async connect(connection: CdpConnection): Promise<CdpBrowser> {
-    const browser = new CdpBrowser(connection);
+  static async connect(connection: CdpConnection, letThrough: LetThrough = () => true): Promise<CdpBrowser> {
+    const browser = new CdpBrowser(connection, letThrough);
     await connection.send("Browser.setDownloadBehavior", { behavior: "deny" });
     // the tabs that are there are announced before this is answered; one that comes later waits for us
     await connection.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
@@ -441,7 +459,7 @@ export class CdpBrowser implements DriverContext {
     if (event.method === "Target.attachedToTarget") {
       const { sessionId, targetInfo } = Attached.parse(event.params);
       if (targetInfo.type !== "page") return; // a worker without a page stays where it waits
-      const tab = new CdpPage(this.connection, sessionId, targetInfo.targetId);
+      const tab = new CdpPage(this.connection, sessionId, targetInfo.targetId, this.letThrough);
       this.tabs.set(sessionId, tab);
       if (this.onPage) return this.onPage(tab);
       const started = tab.start();

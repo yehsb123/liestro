@@ -170,7 +170,7 @@ const SCREEN = { acting: "페이지 조작 중", reading: "페이지 읽는 중"
 const SCREEN_WHY = { screen_read: "페이지를 읽었습니다. 목표에 닿았는지 판단시킬 수 있습니다.", judge_stuck: "사람이 봐야 합니다. 로그인처럼 필요한 일을 한 뒤 다시 읽게 하세요.",
   no_answer: "모델이 답하지 않았습니다.", unreadable_answer: "모델의 답이 페이지와 맞지 않아 쓰지 않았습니다.", interrupted: "판단하던 중에 끊겼습니다.",
   too_many_steps: "정해진 단계 수 안에 끝내지 못했습니다.", not_allowed: "거절됐거나 승인 시간이 지났거나 허용되지 않은 작업이 있습니다.",
-  task_failed: "페이지를 읽지 못했습니다. 열린 페이지가 없으면 시작할 주소를 적으세요.", outcome_unknown: "결과를 알 수 없는 작업이 있습니다.",
+  task_failed: "페이지를 읽지 못했습니다. 열린 페이지가 없으면 시작할 주소를 적고, 적은 주소가 열리지 않았으면 접속 허용 목록에 있는지 확인하세요.", outcome_unknown: "결과를 알 수 없는 작업이 있습니다.",
   unreadable_screen: "읽은 페이지를 불러올 수 없습니다.", session_stopped: "세션이 종료됐습니다.", cancelled: "취소했습니다." };
 const WHO = { user: "사람", agent: "에이전트", system: "서버" };
 const OUTCOME = { allowed: "허용함", malformed: "주소 오류", port: "막은 포트", private: "사설 주소", not_allowed: "허용 안 됨", unresolved: "주소를 찾지 못함" };

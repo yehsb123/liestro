@@ -21,6 +21,7 @@ describes any of them, so what follows is this session's reading and has to be c
 - **The owner has each page judged,** because a model is asked with the owner's key. With the approval of the
   action itself that is two taps for each step. A run has at most 15 steps, and a session has one run at a time.
 - **An action that certainly did nothing leads to another look.** One whose outcome is unknown ends the run.
+  An address counts as the first only when the proxy never let this browser through to its host.
 - **A run does not hold the page,** only the `outputRef` of the last reading. The page is loaded while a judge
   looks at it. A model is shown at most 20,000 characters of text and 40,000 of elements.
 - Runs are a data area of their own, `screen_runs`: exported and erased with the person, not backed up.

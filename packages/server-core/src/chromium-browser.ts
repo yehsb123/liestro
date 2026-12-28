@@ -216,6 +216,7 @@ function isWebPage(raw: string): boolean {
 function failure(error: unknown): BrowserPluginResult {
   const name = error instanceof Error ? error.name : "";
   if (name === "ElementChangedError") return { status: "element_changed" };
+  if (name === "UnreachableError" && (error as { nothingSent?: unknown }).nothingSent === true) return { status: "failed", reason: "refused" };
   return { status: "failed", reason: name === "TimeoutError" ? "timeout" : name === "UnreachableError" ? "unreachable" : "crashed" };
 }
 

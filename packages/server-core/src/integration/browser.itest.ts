@@ -4,6 +4,7 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { connect } from "node:net";
 import {
   BwrapBrowserWorkers, ChromiumPlugin, createBrowserLauncher, workerSpec,
   type BwrapBrowserDeps, type DriverPage, type PageReading, type ServerAction,
@@ -53,6 +54,21 @@ describe.skipIf(!existsSync(CHROMIUM))("a real Chromium in a worker", () => {
     try {
       const going = page.goto("https://example.com/", { timeout: 15_000, waitUntil: "domcontentloaded" });
       await expect(going).rejects.toMatchObject({ name: "UnreachableError" });
+    } finally {
+      await close();
+    }
+  });
+
+  it("knows that nothing was sent to a host off the list, and does not claim it for one that was let through", async () => {
+    const sessionId = `it-${randomUUID()}`;
+    const { send, owner } = await world.openFor(sessionId);
+    expect(await send(owner, { type: "session.set_hosts", hosts: ["on.example.com"] })).toBe("ok");
+    // the host on the list has an address where nobody answers
+    const { page, close } = await launch(sessionId, { resolve: async () => ["93.184.216.34"], dial: () => connect({ host: "127.0.0.1", port: 9 }) });
+    try {
+      const go = (url: string) => page.goto(url, { timeout: 15_000, waitUntil: "domcontentloaded" });
+      await expect(go("https://off.example.com/")).rejects.toMatchObject({ name: "UnreachableError", nothingSent: true });
+      await expect(go("https://on.example.com/")).rejects.toMatchObject({ name: "UnreachableError", nothingSent: false });
     } finally {
       await close();
     }

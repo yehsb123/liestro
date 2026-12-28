@@ -148,11 +148,16 @@ export class BwrapBrowserWorkers implements BrowserWorkers {
     }
 
     let checked = false;
+    /** Noted before anything is dialled, and for as long as this browser runs: a connection may still be open. */
+    const letThrough = new Set<string>();
     const proxy = createEgressProxy({
       ...egress,
       allows: sessionAllows(sessions, sessionId),
       // the server's own two questions are not something the session did
-      record: async (attempt) => (checked ? log.add(sessionId, "proxy", attempt) : undefined),
+      record: async (attempt) => {
+        if (attempt.outcome === "allowed" && attempt.host) letThrough.add(attempt.host);
+        if (checked) await log.add(sessionId, "proxy", attempt);
+      },
     });
     const remove = async () => {
       try {
@@ -191,7 +196,8 @@ export class BwrapBrowserWorkers implements BrowserWorkers {
             port: Number(new URL(launch.options.proxy.server).port),
             socket: `${mount.target}/${name}`,
           };
-          return CdpBrowser.connect(new CdpConnection(worker.talk(["node", "-e", BROWSER_PROGRAM, JSON.stringify(settings)])));
+          const connection = new CdpConnection(worker.talk(["node", "-e", BROWSER_PROGRAM, JSON.stringify(settings)]));
+          return CdpBrowser.connect(connection, (host) => letThrough.has(host));
         },
         remove,
       };

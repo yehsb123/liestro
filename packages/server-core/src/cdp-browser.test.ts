@@ -36,7 +36,7 @@ const DEFAULTS: Answers = {
   "Runtime.getProperties": () => ({ result: [{ name: "0", value: { objectId: "e0" } }, { name: "length", value: { type: "number" } }] }),
 };
 
-async function open(answers: Answers = {}) {
+async function open(answers: Answers = {}, letThrough?: (host: string) => boolean) {
   const [input, output] = [new PassThrough(), new PassThrough()];
   const asked: Asked[] = [];
   const say = (message: object) => void output.write(`${JSON.stringify(message)}\0`);
@@ -52,7 +52,7 @@ async function open(answers: Answers = {}) {
     }
   });
   const connection = new CdpConnection({ input, output });
-  const browser = await CdpBrowser.connect(connection);
+  const browser = await CdpBrowser.connect(connection, letThrough);
   return { browser, connection, output, asked, say, page: browser.pages()[0]!, methods: () => asked.map((a) => a.method) };
 }
 
@@ -104,6 +104,18 @@ describe("the protocol of Chromium", () => {
     const { page } = await open({ "Page.navigate": () => ({ frameId: "F", errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" }) });
     const going = page.goto("https://example.com/", { timeout: 30, waitUntil: "domcontentloaded" });
     await expect(going).rejects.toMatchObject({ name: "UnreachableError" });
+  });
+
+  it("says that nothing was sent only while the proxy never let the browser through to that host", async () => {
+    const failing: Answers = { "Page.navigate": () => ({ frameId: "F", errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" }) };
+    const go = async (letThrough?: (host: string) => boolean) => {
+      const { page } = await open(failing, letThrough);
+      return page.goto("https://Shop.example.com/a", { timeout: 30, waitUntil: "domcontentloaded" }).catch((error: Error) => error);
+    };
+    expect(await go(() => false)).toMatchObject({ name: "UnreachableError", nothingSent: true });
+    // it was asked, and may have led on to the one that could not be reached
+    expect(await go((host) => host === "shop.example.com")).toMatchObject({ name: "UnreachableError", nothingSent: false });
+    expect(await go()).toMatchObject({ name: "UnreachableError", nothingSent: false });
   });
 
   it("presses an element only while it lies on top", async () => {

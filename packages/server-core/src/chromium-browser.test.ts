@@ -89,6 +89,12 @@ describe("the Chromium plugin", () => {
     expect(await perform(OPEN)).toEqual({ status: "failed", reason: "unreachable" });
   });
 
+  it("says that a page was refused when nothing was sent there", async () => {
+    const { page, perform } = setup().browser();
+    page.goto = async () => Promise.reject(Object.assign(new Error("no way"), { name: "UnreachableError", nothingSent: true }));
+    expect(await perform(OPEN)).toEqual({ status: "failed", reason: "refused" });
+  });
+
   it("touches nothing when the element is not the one that was approved", async () => {
     const { browser, reading } = setup();
     const { page, perform } = browser();
