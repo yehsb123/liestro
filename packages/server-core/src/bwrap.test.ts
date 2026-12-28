@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   bwrapArgs,
@@ -11,6 +15,7 @@ import {
   type SystemPath,
   type WorkerObservation,
 } from "./index";
+import { createWorld } from "./integration/world";
 
 // What can be checked without starting anything. Real workers are in `integration/bwrap.itest.ts`.
 
@@ -82,6 +87,17 @@ describe("the filter for system calls", () => {
     expect(answer(n.clone, 0x10000011)).toBe(EPERM);
     expect(answer(435)).toBe(0x50026); // ENOSYS, so that libc tries clone
     expect(decide(filter, { number: n.read, arch: 0x40000003 })).toBe(0x80000000);
+  });
+
+  it.each([
+    ["x64", 0xc000003e, 41],
+    ["arm64", 0xc00000b7, 198],
+  ])("refuses the sockets that no network namespace holds back on %s", (name, arch, socket) => {
+    for (const kind of ["default", "chromium"] as const) {
+      const answer = (family: number) => decide(seccompFilter(name, kind)!, { number: socket, arch, argument: family });
+      expect(answer(40)).toBe(EPERM); // AF_VSOCK, which leads to the machine that runs this one
+      for (const family of [1, 2, 10, 16]) expect(answer(family)).toBe(ALLOWED);
+    }
   });
 
   it.each([
@@ -167,6 +183,32 @@ describe("a waiting worker", () => {
     worker.status.Uid = "0\t0\t0\t0";
     worker.uidMap = "10001 0 1";
     expect(workerFaults(worker, spec, system, 0)).toEqual(["user"]);
+  });
+});
+
+describe("the records of workers", () => {
+  it("are listed without those that cannot be read, which are named and stay as they are", async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), "bwrap-records-"));
+    try {
+      const { sandboxes } = createWorld({ stateDir, installationId: "test" });
+      expect([await sandboxes.list(), await sandboxes.unreadable()]).toEqual([[], []]);
+      const folder = join(stateDir, "workers");
+      await mkdir(folder);
+      const id = () => `b-${randomUUID()}`;
+      const [good, foreign, empty, cut] = [id(), id(), id(), id()];
+      const record = (workerId: string, installationId: string) =>
+        JSON.stringify({ workerId, installationId, createdAt: 1, bootId: "x", pidNamespace: "x", processes: [] });
+      const files = { [good]: record(good, "test"), [foreign]: record(foreign, "other"), [empty]: "", [cut]: record(cut, "test").slice(0, 60) };
+      for (const [name, text] of Object.entries(files)) await writeFile(join(folder, `${name}.json`), text);
+
+      expect(await sandboxes.list()).toEqual([{ workerId: good, createdAt: 1 }]);
+      expect((await sandboxes.unreadable()).sort()).toEqual([empty, cut].sort());
+      // nobody can say that such a worker is gone, so whatever it holds stays held
+      await expect(sandboxes.remove(empty)).rejects.toThrow(/cannot be read/);
+      expect(await readFile(join(folder, `${empty}.json`), "utf8")).toBe("");
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
   });
 });
 

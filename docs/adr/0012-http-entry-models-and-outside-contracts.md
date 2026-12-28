@@ -19,17 +19,22 @@
 - **A schedule asks every time.** Its task comes from the agent `scheduler`, not from the person who
   set it up, so a risky one waits for a new approval at each run.
 - **Spaces are static.** They are packed in a worker, served from an origin of their own and run no
-  script. `code.run` checks syntax and runs nothing. The first rule in `CLAUDE.md` forbids more.
+  script. `code.run` checked syntax and ran nothing until
+  [ADR 0024](0024-running-model-code-in-an-isolated-worker.md) let it run code in an isolated worker.
 - **Calls to services are a fixed list.** A connector action names an operation and typed fields,
   never an address or a header. Each one needs an approval, reading included.
 - **The outside is a contract where nothing could be installed.** `BrowserLauncher`,
   `ConnectorTransport` and `DesktopScreens` say what an implementation owes. Without one, the task is
-  refused and stays in the queue. `createEgressProxy` is code, but no worker network uses it yet.
+  refused and stays in the queue. The pump tries it again at every sweep, and the trail says why it
+  could not start once for each reason and not each time. `createEgressProxy` is code, but no worker
+  network uses it yet.
 
 ## Consequences
 
 - Every browser task gets a new browser. What one task typed into a form is gone at the next, so a
   form cannot yet be filled and sent in two steps.
+- A Space goes offline with its session: a stopped one takes no `space.delete`, so its links would have
+  stayed public for good. That includes a session that a restore brought back, which is stopped.
 - The page keeps its credential in the browser's storage. Nothing else may be served from its origin.
 - Notices reach a page that is open. There is no web push and no installable app.
 - Presence is only a hook, `confirmPresence`. Until WebAuthn is behind it, an unlocked phone approves.

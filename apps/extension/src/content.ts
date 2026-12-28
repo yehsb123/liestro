@@ -117,7 +117,8 @@ async function tick(): Promise<void> {
       if (await relay("interaction", { count: batch, host: location.hostname })) count -= batch;
     }
     const idle = Math.round((Date.now() - last) / 1000);
-    if (idle >= 60 && !idleReported) idleReported = await relay("idle", { seconds: idle });
+    // a tab nobody can see says nothing about whether the person is idle: they are in another one
+    if (!document.hidden && idle >= 60 && !idleReported) idleReported = await relay("idle", { seconds: idle });
     await reportAway();
     await reportPage(Date.now());
   } finally {
@@ -133,6 +134,8 @@ document.addEventListener("visibilitychange", () => {
   }
   const away = hiddenAt ? Math.round((Date.now() - hiddenAt) / 1000) : 0;
   hiddenAt = null;
+  last = Date.now(); // coming back is doing something; the time away is not time spent idle here
+  idleReported = false;
   if (away < 5) return;
   // The longest unreported absence, not the latest: two returns before either is taken means an
   // hour away and a glance at another tab, and the hour is the one that says what happened.

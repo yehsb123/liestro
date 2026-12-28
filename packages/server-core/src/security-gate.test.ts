@@ -16,6 +16,7 @@ import {
   decisionDigest,
   dispatch,
   openSession,
+  repeatsUnknownOutcome,
   runTask,
   signIdentity,
   signIsolation,
@@ -132,6 +133,7 @@ type World = Awaited<ReturnType<typeof world>>;
 /** Stands for an isolated worker: it redeems its grant and only then does anything. */
 class IsolatedExecutor implements TaskExecutor {
   readonly handles = ["file.read", "file.write", "file.delete"] as const;
+  readonly cancelEndsWorker = true; // as with a real sandbox
   readonly did: ServerAction[] = [];
   readonly refusals: string[] = [];
   constructor(
@@ -180,9 +182,18 @@ describe("a forged identity", () => {
     expect((await login(signed)).ok).toBe(true);
     expect(await login(signed, at(HOUR))).toEqual({ ok: false, code: "identity_expired" });
     expect(await login(signed, at(), ["user-owner"])).toEqual({ ok: false, code: "unauthenticated" });
-    expect(await login(signed, at(-1))).toEqual({ ok: false, code: "unauthenticated" });
+    expect(await login(signed, at(-60_000))).toEqual({ ok: false, code: "unauthenticated" });
     const endless = signIdentity(claims("user", "owner", { expiresAt: at(1_000 * HOUR) }), keys);
     expect(await login(endless)).toEqual({ ok: false, code: "unauthenticated" });
+  });
+
+  it("is not what a person has whose credential was issued just before the clock was set back", async () => {
+    const signed = signIdentity(claims("user", "owner"), keys);
+    expect(await login(signed, at(-4))).toMatchObject({ ok: true });
+    expect(await login(signed, at(-5_000))).toMatchObject({ ok: true });
+    expect(await login(signed, at(-5_001))).toEqual({ ok: false, code: "unauthenticated" });
+    // the margin does not reach a credential that was withdrawn
+    expect(await login(signed, at(-4), ["user-owner"])).toEqual({ ok: false, code: "unauthenticated" });
   });
 
   it("changes nothing and writes nothing when an actor was written by hand", async () => {
@@ -638,6 +649,23 @@ describe("an outcome nobody knows", () => {
     expect(await w.submit("by-owner", WRITE, w.owner)).toBe("ok");
     expect(await w.run(new IsolatedExecutor(w), "by-owner")).toBe("ok");
     expect(await w.submit("settled", WRITE)).toBe("ok");
+  });
+
+  it("keeps nobody from running code again, once the run that was cut off has ended", async () => {
+    const w = await world(3);
+    const run = { kind: "code.run", workspace: "app", instruction: "run main.mjs" } as ServerAction;
+    await w.submit("first", run);
+    await w.approve("first");
+    const state = structuredClone(await w.state());
+    const again = { id: "again", action: run, submittedBy: state.tasks[0]!.submittedBy };
+    state.tasks[0]!.status = "running";
+    expect(repeatsUnknownOutcome(state, again)).toBe(true); // it may still be at work in that folder
+
+    const cutOff = new IsolatedExecutor(w, async () => ({ ok: false, message: "cut off", unknown: true }));
+    await w.run(Object.assign(cutOff, { handles: ["code.run"] as const }), "first");
+    expect(await w.task("first")).toMatchObject({ status: "failed", outcomeUnknown: true });
+    expect(await w.submit("again", run)).toBe("ok");
+    expect((await w.task("again"))?.status).toBe("awaiting_approval");
   });
 
   it("also stops a copy that was already waiting in the queue", async () => {

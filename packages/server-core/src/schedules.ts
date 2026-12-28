@@ -54,7 +54,8 @@ export const Schedule = ScheduleInput.extend({
 export type Schedule = z.infer<typeof Schedule>;
 
 export interface ScheduleStore {
-  put(id: string, schedule: Schedule): Promise<void>;
+  /** With `onlyIfThere` nothing is written when it was deleted, also while this is going on. */
+  put(id: string, schedule: Schedule, options?: { onlyIfThere?: boolean }): Promise<void>;
   list(): Promise<Schedule[]>;
   delete(id: string): Promise<boolean>;
 }
@@ -152,7 +153,7 @@ export async function runDueSchedules(deps: {
       const saved = await dispatch(store, sessionId, { type: "task.submit", taskId, action, reasonSummary }, { now, actor });
       if (!saved.ok && !SETTLED.has(saved.code)) throw new Error(saved.code);
       const next = nextRun(when, now);
-      if (next) await schedules.put(id, { ...schedule, nextRunAt: next });
+      if (next) await schedules.put(id, { ...schedule, nextRunAt: next }, { onlyIfThere: true }); // its owner may have deleted it by now
       else await schedules.delete(id);
       if (saved.ok) deps.submitted(sessionId);
     } catch {

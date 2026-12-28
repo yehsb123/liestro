@@ -12,3 +12,8 @@ coverage/
 playwright-report/
 test-results/
 *.tsbuildinfo
+# keys and backups that were copied out of a server
+server.env
+deletions/
+*.bak
+*.dump

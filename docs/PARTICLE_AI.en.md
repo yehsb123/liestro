@@ -11,6 +11,8 @@ Instead of asking AI to use software, the AI **becomes** the software.
 The [earlier plan](DESIGN_V2.md), reading every application and acting on your behalf, is now
 part of Liestro's design. Reading window titles and screen capture are the parts of it built so far.
 
+![The workspace after a server error, with logs and likely causes added beside the editor](assets/workspace-after.png)
+
 ## The idea
 
 Conventional generative AI is `prompt → model → response`. Particle AI runs a

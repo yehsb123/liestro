@@ -1,6 +1,6 @@
 # ADR 0017: Device locks, Chromium workers, signing in to Gmail, and erasing a person
 
-- Status: Accepted, not yet run (see `docs/STATUS.md`)
+- Status: Accepted. Run except for a real phone and a Google account (see `docs/STATUS.md`)
 - Date: 2026-12-25
 
 ## Decision

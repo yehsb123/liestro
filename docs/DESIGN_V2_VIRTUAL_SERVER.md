@@ -274,86 +274,65 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 
 ## 입빈 동등성 체크리스트
 
-세 칸이 모두 "예"인 항목만 완료입니다. 지금 완료인 항목은 없습니다. 설계는 승인됐고 운영 배포는 보류 중입니다.
+세 칸이 모두 "예"인 항목만 완료입니다. 지금 완료인 항목은 7개입니다. 설계는 승인됐고 운영 배포는 보류 중입니다.
 
 - 코드 있음: "일부"는 바깥과 닿는 부분이 계약(인터페이스)만 있다는 뜻입니다.
-- 단위 테스트: "예"는 12월 27일에 입빈이 직접 다시 돌려 통과한 server-core 478개(43개 파일)에 들어 있다는 뜻입니다.
-  결과 파일은 `packages/server-core/test-results/unit-2026-12-27.json` 입니다.
-- 실제 실행: 진짜 Worker, 모델, 폰, 외부 서비스로 한 번 이상 동작했는지입니다. 근거는 아래 "실행 증거"에 있습니다.
+- 단위 테스트: 2026년 12월 28일 리눅스 컨테이너(Node 22)에서 전부 통과했습니다.
+- 실제 실행: 진짜 Worker, 모델, 폰, 외부 서비스로 한 번 이상 동작했는지입니다. "예"인 항목은 Docker로 띄운
+  서버와 진짜 bubblewrap Worker를 PC 크롬의 폰 화면에서 조작해 확인했습니다. 일부만 확인한 항목은 메모에 적었습니다.
 
 파일은 모두 `packages/server-core/src` 에 있습니다.
 
 | 항목 | 코드 있음 | 단위 테스트 | 실제 실행 | 메모 |
 |---|---|---|---|---|
 | 채팅 스트리밍, 첫 토큰 1초 이내 | 예 | 예 | 아니요 | `chat-stream.ts`, `chat-models.ts`. 시간은 재지 않음 |
-| 장기 기억 파일, 사람·그룹 기억 | 예 | 예 | 아니요 | `memory-tool.ts`. 같은 사람의 세션끼리 기억을 공유 |
-| 파일·문서 생성과 보관 | 예 | 예 | 아니요 | `workspace-tools.ts`. 글 파일만 가능 |
-| 서버 브라우저, 로그인 세션 분리 | 일부 | 예 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠 |
-| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 예 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `desktop-setup.ts`, `phone-page.ts`. 서버 연결까지 했고 WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음 |
-| 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | `coding-runs.ts`. 파일 쓰기, 문법 검사, 격리된 Worker에서 실행, 3번째 시도까지의 상태 관리. 문법 검사는 JavaScript와 JSON만, 실행은 `main.mjs`, `main.js`, `main.cjs` 만. 격리된 Worker가 뜨지 않는 장비에서는 실행을 거절 |
-| 브라우저에서 목표까지 진행하고 판단 | 일부 | 예 | 아니요 | `judge.ts`, `screen-runs.ts`. 페이지마다 사용자가 판단을 시키고, 조작은 매번 승인. 데스크톱은 없음. 스카이다이브는 연결 자리만 있음 |
-| 서브에이전트 병렬 작업 | 예 | 예 | 아니요 | `agents.ts`, `task-pump.ts` |
+| 장기 기억 파일, 사람·그룹 기억 | 예 | 예 | 예 | `memory-tool.ts`. 같은 사람의 세션끼리 기억을 공유 |
+| 파일·문서 생성과 보관 | 예 | 예 | 예 | `workspace-tools.ts`. 글 파일만 가능 |
+| 서버 브라우저, 로그인 세션 분리 | 일부 | 예 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠. 실제 Chromium으로 페이지 열기, 읽기, 허용하지 않은 주소 차단을 확인했고 로그인은 확인하지 않음 |
+| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 예 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `desktop-setup.ts`, `phone-page.ts`. WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음. Worker가 화면을 만들고 입력을 받는 것까지 확인함 |
+| 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | `coding-runs.ts`. 파일 쓰기, 문법 검사, 격리된 Worker에서 실행, 최대 3회 시도의 상태 관리. 문법 검사는 JavaScript와 JSON만, 실행은 `main.mjs`, `main.js`, `main.cjs` 만. 격리된 Worker를 만들 수 없는 장비에서는 실행을 거절. 정해진 답을 주는 시험용 모델로만 확인함 |
+| 브라우저에서 목표까지 진행하고 판단 | 일부 | 예 | 아니요 | `judge.ts`, `screen-runs.ts`. 페이지마다 사용자가 판단을 시키고, 조작은 매번 승인. 데스크톱에는 없음. Skydive는 연결할 파일만 있음. 정해진 답을 주는 시험용 모델로만 확인함 |
+| 서브에이전트 병렬 작업 | 예 | 예 | 아니요 | `agents.ts`, `task-pump.ts`. 모의 모델로만 확인함 |
 | 예약 작업과 알림 | 예 | 예 | 아니요 | `schedules.ts`, `notifications.ts`, `web-push.ts`. 화면을 닫은 동안의 알림은 웹 푸시를 켰을 때만 도착 |
-| 작은 웹앱(Space) 생성 | 일부 | 예 | 아니요 | `space-server.ts`. 스크립트 없는 HTML과 CSS만 |
-| 승인 카드와 감사 기록 | 예 | 예 | 아니요 | `http-api.ts`, `phone-page.ts`. 화면에서 감사 기록을 보고 해시 체인을 확인 |
+| 작은 웹앱(Space) 생성 | 일부 | 예 | 아니요 | `space-server.ts`. 스크립트 없는 HTML과 CSS만. 이 범위는 만들기, 공개, 세션 종료 뒤 닫힘까지 확인함 |
+| 승인 카드와 감사 기록 | 예 | 예 | 예 | `http-api.ts`, `phone-page.ts`. 화면에서 감사 기록을 보고 해시 체인을 확인 |
 | Gmail·GitHub 같은 외부 연결 | 예 | 예 | 아니요 | `connectors.ts`, `bwrap-connector.ts`, `google-sign-in.ts`. bubblewrap에서만 가능 |
-| 전체 내보내기와 전체 삭제 | 예 | 예 | 아니요 | `owner-data.ts`. bubblewrap에서만 가능 |
-| 폰 앱에서 전부 조작 | 일부 | 예 | 아니요 | `phone-page.ts`. 화면 스크립트는 문법만 검사함. 데스크톱 화면 보기는 코드만 있음 |
+| 전체 내보내기와 전체 삭제 | 예 | 예 | 예 | `owner-data.ts`. bubblewrap에서만 가능 |
+| 폰 앱에서 전부 조작 | 일부 | 예 | 아니요 | `phone-page.ts`. 화면 스크립트는 DOM 대역으로 실행해 검사함. 데스크톱 화면 보기는 코드만 있음 |
 
 ### P0 안전 항목
 
 | 항목 | 코드 있음 | 단위 테스트 | 실제 실행 | 메모 |
 |---|---|---|---|---|
-| 본인 확인이 없으면 승인과 기기 추가 거절 | 예 | 예 | 아니요 | `presence.ts`, `http-api.ts` |
-| 폰 잠금 확인(WebAuthn) | 예 | 예 | 아니요 | `webauthn.ts`. 이름이 있는 https 주소나 localhost에서만 가능 |
-| 승인을 화면에 보인 질문의 다이제스트에 묶기 | 예 | 예 | 아니요 | `http-api.ts`, `engine.ts` |
-| 기기 목록과 끊기 | 예 | 예 | 아니요 | `devices.ts`, `pairing.ts` |
+| 본인 확인이 없으면 승인과 기기 추가 거절 | 예 | 예 | 예 | `presence.ts`, `http-api.ts` |
+| 폰 잠금 확인(WebAuthn) | 예 | 예 | 아니요 | `webauthn.ts`. 이름이 있는 https 주소나 localhost에서만 가능. PC 크롬의 가상 인증기로 등록, 승인, 기기 추가를 확인했고 실제 폰에서는 확인하지 않음 |
+| 승인을 화면에 보인 질문의 다이제스트에 묶기 | 예 | 예 | 예 | `http-api.ts`, `engine.ts` |
+| 기기 목록과 끊기 | 예 | 예 | 예 | `devices.ts`, `pairing.ts` |
 | 브라우저·데스크톱 세션 단위 잠금 | 예 | 예 | 아니요 | `surface-locks.ts`, `execution.ts` |
 | 세션별 접속 허용 목록 | 일부 | 예 | 아니요 | `egress-policy.ts`, `egress-proxy.ts`. 브라우저 Worker마다 프록시를 하나씩 띄움. 데스크톱 쪽은 없음 |
 | 연결 기록 | 일부 | 예 | 아니요 | 외부 연결과 브라우저를 기록함. 데스크톱 쪽은 없음 |
 
 ### 실행 증거
 
-12월 27일에 입빈이 직접 다시 실행해 정리했습니다. 기록 파일이 없는 것은 "보고만 있음"으로 적습니다.
-
-격리 테스트는 root로 실행했는데도 실패했습니다. AppArmor의 제한은 주로 일반 사용자에게 걸리므로, 권한이 줄어든
-컨테이너 안에서 실행한 것이 원인일 수 있습니다. 확인하지는 않았습니다. 그렇다면 컨테이너 안에 프로파일을 설치해도
-풀리지 않고, 호스트에서 직접 실행하거나 컨테이너의 권한을 바꿔야 합니다.
-
-| 확인한 것 | 결과 | 근거 |
+| 확인한 기능 | 결과 | 날짜와 방법 |
 |---|---|---|
-| 단위 테스트 478개 | 통과 (12월 27일 입빈 직접 실행, 43개 파일) | `packages/server-core/test-results/unit-2026-12-27.json`. persistence 32개 통과·3개 건너뜀, 두 패키지 타입 검사 통과도 같은 날 확인 |
-| bubblewrap 격리 테스트 15개 | 1개 통과, 14개 실패 (12월 27일 입빈 직접 실행) | `packages/server-core/test-results/bwrap-integration.json`. 전부 `bwrap: loopback: Failed RTM_NEWADDR` |
-| 통과한 1개 | 샌드박스가 없을 때 작업을 거절하는 경우. Worker는 뜨지 않음 | 같은 파일 |
-| 커널에서 본 Worker의 격리 상태 | 기록 없음 | `packages/server-core/test-results/bwrap-evidence.json` 에 연결 0건, 0바이트인 커넥터 항목만 있음 |
-| 테스트를 실행한 사용자 | root (`serverUid` 0) | 같은 증거 파일. 아래 설명 참고 |
-| 진짜 데스크톱 화면 1개 (`desktop.itest.ts`) | 실행했고 실패 | 위 14개에 들어 있음 |
-| 데스크톱에 필요한 프로그램 | 12월 26일에 Xvfb와 ffmpeg는 있고 Openbox와 xdotool은 없음 | `which openbox xdotool Xvfb ffmpeg` |
-| 서버를 띄워 폰, 모델, Chromium, Gmail, 푸시로 확인 | 실행한 적 없음 | 기록 없음 |
-
-그래서 "실제 실행" 칸을 "예"로 바꿀 수 있는 항목은 아직 하나도 없습니다. 칸을 바꿀 때는 날짜, 명령, 결과 파일이나 화면을 이
-표에 함께 적습니다. 단위 테스트의 결과 파일은 다음 명령으로 남깁니다.
-
-```bash
-pnpm --filter @particle/server-core exec vitest run --reporter=default --reporter=json --outputFile.json=test-results/unit.json
-```
+| `server-core` 단위 테스트 530개, `persistence` 33개 | 통과. 격리 테스트와 동시에 돌린 실행에서는 디스크를 많이 쓰는 1개가 5초 제한을 넘었고, 따로 다시 돌려 통과 | 12월 28일, `pnpm test:docker` |
+| bubblewrap 격리 테스트 24개 | 통과. 실제 데스크톱, Chromium, 모델이 쓴 코드의 실행 포함 | 12월 28일, `pnpm test:docker --isolation` |
+| 폰 화면의 등록, 승인, 파일, 기억, Space, 기기 끊기, 감사 기록, 내보내기, 전체 삭제 | 동작함 | 12월 28일, Docker 서버와 PC 크롬의 가상 인증기 |
+| 코딩 실행의 파일 승인, 서버 재시작 뒤 이어하기, 문법 검사, 취소 | 동작함 | 같은 서버, 모의 모델 |
+| 모델이 쓴 코드의 실행, 실패한 뒤 고쳐서 다시 실행. 코드에서 인터넷, 데이터베이스, 서버로 접속 차단 | 동작함 | 12월 28일, Docker 서버와 시험용 모델 |
+| 실행 중인 코드를 취소한 뒤 같은 폴더에서 다시 실행 | 동작함 | 12월 28일, 같은 서버 |
+| 페이지 열기, 판단, 승인받아 링크 누르기, 목표 판정. 막힌 주소를 허용 목록에 넣은 뒤 다시 열기 | 동작함 | 12월 28일, 같은 서버와 데비안 Chromium |
+| 허용한 웹페이지 열기와 읽기, 허용하지 않은 주소 차단 | 동작함 | 12월 25일, Docker 서버와 데비안 Chromium 156 |
+| 실제 모델, 폰, Google 계정, 푸시 서비스 | 실행하지 않음 | |
 
 완료까지 남은 일은 다음과 같이 나뉩니다.
 
 | 남은 일 | 항목 |
 |---|---|
-| Worker 격리 테스트 통과 후 서버에서 한 번 실행 | 장기 기억, 파일 보관, 서브에이전트, Space(스크립트 없는 범위) |
-| 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 승인 카드, 예약 작업과 알림 |
-| 격리 테스트 통과 후 실제 계정으로 확인 | 외부 연결, Gmail 로그인 |
-| 실제 폰과 Chromium으로 확인 | 폰 잠금 확인(WebAuthn), 서버 브라우저, 내보내기와 삭제 |
+| 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 서브에이전트, 코딩 에이전트, 폰 잠금 확인, 예약 작업과 알림 |
+| 실제 계정으로 확인 | 외부 연결, Gmail 로그인, 서버 브라우저의 로그인 |
 | 라이브러리 확인과 설치 후 `webrtc-library.ts` 작성 | 데스크톱 화면 공유. 확인할 항목은 [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있음 |
-| 격리 테스트 통과 후 서버에서 한 번 실행 | 코드 실행 |
 
-확인은 아래 순서로 합니다. 앞 단계가 실패하면 뒤 단계의 결과는 근거로 쓰지 않습니다.
-
-| 순서 | 실행 | 통과하면 바꿀 칸 |
-|---|---|---|
-| 1 | `pnpm --filter @particle/server-core typecheck`, 같은 명령을 `@particle/persistence` 에도 | 없음 |
-| 2 | `pnpm --filter @particle/server-core test`, 같은 명령을 `@particle/persistence` 에도 | "다시 실행"을 "예"로 |
-| 3 | `pnpm test:integration:bwrap`. 사용자 네임스페이스가 막혀 실패하면 [설치 문서](INSTALL_SERVER.md)대로 AppArmor 프로파일을 먼저 설치(root 필요) | 없음. 통과하면 4단계로 |
-| 4 | 서버를 띄우고 폰에서 항목마다 한 번씩 사용 | 써 본 항목의 "실제 실행"을 "예"로 |
+코드를 고친 뒤에는 `pnpm typecheck`, `pnpm test:docker`, `pnpm test:docker --isolation` 순서로 확인합니다. 앞 단계가
+실패하면 뒤 단계의 결과는 근거로 쓰지 않습니다.

@@ -1,9 +1,9 @@
 # ADR 0024: Running code a model wrote, in an isolated worker only
 
-- Status: Decided by the owner. The code is written, not yet run (see `docs/STATUS.md`)
+- Status: Decided by the owner. Run for the first time on 2026-12-28 (see `docs/STATUS.md`)
 - Date: 2026-12-26
-- Changes: rule 1 of `CLAUDE.md`, "No model-authored code is ever executed" in ADR 0001 for this one case, and
-  "No code is run" in ADR 0020
+- Changes: rule 1 of `CLAUDE.md`, "No model-authored code is ever executed" in ADR 0001 for this one case,
+  "Unknown outcomes" in ADR 0008 for `code.run`, and "No code is run" in ADR 0020
 
 ## Decision
 
@@ -17,6 +17,10 @@
   start that file with node. Anything else does nothing. The program gets `PATH` and `HOME` and no other variable,
   a minute, and the limits of the worker.
 - **A person approves every run,** at every autonomy level, because `code.run` stays an `external_effect`.
+- **A run whose outcome is unknown may be started again,** once it has ended. ADR 0008 keeps an agent from repeating
+  such an action, and one cancelled run then closed its folder for the rest of the session. Code reaches nothing
+  but the session's own files, and each run is approved. A cancelled run lets go of its folder as soon as its
+  worker is known to be gone; otherwise the reconciler frees it later. (Added on 2026-12-28 by decision of the owner.)
 - **A coding run has a stage `running` after `checking`,** when the coder wrote one of those files. Exit code 0 is
   `done`. Anything else waits for the owner, who may have the coder asked again, within the same three rounds.
 
@@ -24,8 +28,8 @@
 
 ADR 0020 wanted the tests of `pnpm test:integration:bwrap` to pass before `code.run` got a tool. The last run on
 record failed 13 of 14, because the machine refused user namespaces. The owner decided to open it first. On such a
-machine no worker starts, so a run is refused and not carried out unprotected. That is what the code says; no
-real run has shown it yet.
+machine no worker starts, so a run is refused and not carried out unprotected. On 2026-12-28 the isolation tests
+passed in Docker Desktop, the one that runs such code among them.
 
 ## Consequences
 

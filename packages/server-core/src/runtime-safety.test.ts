@@ -109,6 +109,7 @@ class Working implements TaskExecutor {
   readonly handles = ["file.write"] as const;
   readonly isolation: IsolationProof;
   readonly cancelled: string[] = [];
+  readonly cancelEndsWorker?: boolean;
   grant: ExecutionGrant | undefined;
   private stop: (outcome: TaskOutcome) => void = () => undefined;
 
@@ -201,6 +202,45 @@ describe("a task that is running", () => {
     const executor = new Working(w, async () => void (await w.send(w.owner, { type: "task.cancel", taskId: "t" })));
     await w.run(executor, "t");
     expect(executor.cancelled).toEqual(["t"]);
+  });
+
+  it("lets go of what it held as soon as its worker is known to be gone, and not before", async () => {
+    const cancelled = async (more: Partial<Working>) => {
+      const w = await world();
+      await w.submit("t");
+      const work = async () => void (await w.send(w.owner, { type: "task.cancel", taskId: "t" }));
+      await w.run(Object.assign(new Working(w, work), more), "t");
+      return (await w.ledger.unsettled(0)).map((run) => run.taskId);
+    };
+    expect(await cancelled({ cancelEndsWorker: true })).toEqual([]);
+    expect(await cancelled({})).toEqual(["t"]); // a browser goes on after it was told to stop
+    const cancel = async () => Promise.reject(new Error("it is still there"));
+    expect(await cancelled({ cancelEndsWorker: true, cancel })).toEqual(["t"]);
+  });
+
+  it("lets go as well when it was cancelled and ended by itself before anybody noticed", async () => {
+    const w = await world();
+    await w.submit("t");
+    const work = async (): Promise<TaskOutcome> => {
+      await w.send(w.owner, { type: "task.cancel", taskId: "t" });
+      return { ok: true };
+    };
+    expect(await w.run(new Working(w, work), "t")).toBe("wrong_task_status");
+    expect(await w.ledger.unsettled(0)).toEqual([]);
+  });
+
+  it("keeps what it held when its worker could not be removed", async () => {
+    const failed = async (cancel: () => Promise<void>, cancelEndsWorker?: boolean) => {
+      const w = await world();
+      await w.submit("t");
+      const work = async () => Promise.reject(new Error("could not be removed"));
+      await w.run(Object.assign(new Working(w, work), { cancelEndsWorker, cancel }), "t");
+      expect(await w.task("t")).toMatchObject({ status: "failed", outcomeUnknown: true });
+      return (await w.ledger.unsettled(0)).map((run) => run.taskId);
+    };
+    expect(await failed(async () => Promise.reject(new Error("it is still there")), true)).toEqual(["t"]);
+    expect(await failed(async () => undefined)).toEqual(["t"]); // its `cancel` promises nothing
+    expect(await failed(async () => undefined, true)).toEqual([]); // gone at the second attempt
   });
 
   it("is stopped and ends as unknown when the ledger cannot be reached any more", async () => {
@@ -297,6 +337,19 @@ describe("cleaning up", () => {
     await w.submit("once-more", WRITE, w.owner);
     expect(await w.run(new Working(w, async () => ({ ok: true })), "once-more")).toBe("ok");
     expect((await w.task("once-more"))?.status).toBe("succeeded");
+  });
+
+  it("ends the task of a worker whose record cannot be read, and gives what it held to nobody", async () => {
+    const w = await world();
+    await abandoned(w);
+    w.ledgerWaits(10_000);
+    Object.assign(w.containers, { unreadable: async () => ["w1"], remove: async () => Promise.reject(new Error("the record cannot be read")) });
+    // a failure would keep the server from starting, for as long as the file is there
+    expect(await w.reconcile()).toMatchObject({ unknown: ["s/t"], failures: [] });
+    expect(await w.reconcile()).toMatchObject({ unknown: [], failures: [] });
+    await w.submit("by-owner", WRITE, w.owner);
+    await w.run(new Working(w, async () => ({ ok: true })), "by-owner");
+    expect((await w.task("by-owner"))?.failure).toContain("resource_busy");
   });
 
   it("ends a task as unknown when its result could not be saved", async () => {

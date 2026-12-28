@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createRuntimeCore } from "./factory";
 import { MAX_APPROVALS } from "@particle/permission-engine";
 import type { MatterEvent } from "@particle/contracts";
+import { deterministicDecision, type DecisionContext, type IntelligenceProvider } from "@particle/intelligence";
 
 /**
  * A capability the runtime may not run on its own waits in two places: an approval record the
@@ -58,6 +59,28 @@ describe("a capability waiting for consent", () => {
     const core = createRuntimeCore(makeClock());
     expect(await core.approve("appr-made-up")).toBeNull();
     expect(core.reject("appr-made-up")).toBeUndefined();
+  });
+});
+
+describe("a plan that names one capability twice", () => {
+  it("asks twice, and runs each with the input it was asked about", async () => {
+    const twice: IntelligenceProvider = {
+      id: "anthropic",
+      capabilities: ["reason.deep"],
+      evaluate: async (request) => {
+        const decision = deterministicDecision(request.context as unknown as DecisionContext);
+        const capabilities = ["A", "B"].map((target) => ({ capabilityId: "development.revert_diff", input: { target } }));
+        return { providerId: "anthropic", modelId: "m", data: { ...decision, capabilityPlan: { capabilities } }, tier: "premium", latencyMs: 0 };
+      },
+      health: async () => ({ id: "anthropic", healthy: true }),
+    };
+    const core = createRuntimeCore(makeClock(), [twice]);
+    const pending = (await core.ingest({ ...risky("s", "e1"), type: "development.server_error" })).pendingApprovals;
+    expect(new Set(pending.map((p) => p.id)).size).toBe(2);
+    const ran = [];
+    for (const p of pending) ran.push(JSON.stringify((await core.approve(p.id))?.result.output));
+    expect(ran[0]).toContain("A");
+    expect(ran[1]).toContain("B");
   });
 });
 

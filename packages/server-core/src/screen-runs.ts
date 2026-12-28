@@ -62,7 +62,8 @@ export const ScreenRun = z
 export type ScreenRun = z.infer<typeof ScreenRun>;
 
 export interface ScreenRunStore {
-  put(id: string, run: ScreenRun): Promise<void>;
+  /** With `onlyIfThere` nothing is written when it was deleted, also while this is going on. */
+  put(id: string, run: ScreenRun, options?: { onlyIfThere?: boolean }): Promise<void>;
   get(id: string): Promise<ScreenRun | undefined>;
   list(): Promise<ScreenRun[]>;
   delete(id: string): Promise<boolean>;
@@ -159,7 +160,7 @@ export class ScreenRuns {
           : { status: "acting" as const, next: { action: { kind: "browser.open" as const, url }, reasonSummary: "Screen run: open the page to start on." } }),
         createdAt: context.now, updatedAt: context.now,
       };
-      return { ok: true, run: screenRunView(await this.put(run)) };
+      return { ok: true, run: screenRunView(await this.put(run, false)) };
     });
   }
 
@@ -234,13 +235,14 @@ export class ScreenRuns {
 
   /** The run after one move, or nothing when there is nothing to do for now. */
   private async move(run: ScreenRun): Promise<ScreenRun | undefined> {
-    if (this.closing.signal.aborted || isEnded(run)) return undefined;
+    if (this.closing.signal.aborted) return undefined;
     const { store, runs } = this.deps;
     const loaded = await store.load(run.sessionId);
     if (!loaded) {
       await runs.delete(run.id); // its session was erased
       return undefined;
     }
+    if (isEnded(run)) return undefined;
     const state = SessionState.parse(loaded);
     if (state.session.status === "stopped") return this.save(run, { status: "stopped", reason: "session_stopped" });
     if (run.status === "judging" && !this.asked.has(run.id)) return this.save(run, { status: "waiting", reason: "interrupted" });
@@ -320,11 +322,12 @@ export class ScreenRuns {
 
   /** What only belonged to the stage before is left out, unless the change brings it. */
   private save({ reason: _reason, note: _note, next: _next, ...run }: ScreenRun, change: Partial<ScreenRun>): Promise<ScreenRun> {
-    return this.put({ ...run, ...change, updatedAt: this.deps.clock() });
+    return this.put({ ...run, ...change, updatedAt: this.deps.clock() }, true);
   }
 
-  private async put(run: ScreenRun): Promise<ScreenRun> {
-    await this.deps.runs.put(run.id, run);
+  /** Only a new run is made. One that was erased in the meantime does not come back. */
+  private async put(run: ScreenRun, onlyIfThere: boolean): Promise<ScreenRun> {
+    await this.deps.runs.put(run.id, run, { onlyIfThere });
     this.deps.changed?.(run);
     return run;
   }

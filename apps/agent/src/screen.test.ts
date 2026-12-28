@@ -32,6 +32,16 @@ describe("the apps somebody listed for photographing", () => {
     expect(captureApps("KakaoTalk,kakaotalk,KAKAOTALK")).toEqual(["KakaoTalk"]);
   });
 
+  it("are the same programs when somebody wrote the file name Windows shows", () => {
+    // the window reader names a program without its extension, so "KakaoTalk.exe" matched nothing
+    // and said nothing about it
+    expect(captureApps("KakaoTalk.exe, EXCEL.EXE")).toEqual(["KakaoTalk", "EXCEL"]);
+    expect(captureApps("KakaoTalk.exe,KakaoTalk")).toEqual(["KakaoTalk"]);
+    expect(new CaptureSchedule(captureApps("KakaoTalk.exe"), 60_000).claim("KakaoTalk", 1_000)).toBe("KakaoTalk");
+    expect(captureApps("my.exe.tool")).toEqual(["my.exe.tool"]); // only at the end is it an extension
+    expect(() => captureApps(".exe")).toThrow(/DM_CAPTURE_APPS/);
+  });
+
   it("refuse what is not a program name, rather than photographing something else", () => {
     // a path, a wildcard and an escape sequence are not programs; a name cut to length is a
     // different program, so the whole list is refused rather than trimmed

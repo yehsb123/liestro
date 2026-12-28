@@ -142,6 +142,54 @@ describe("a phone whose credential is no longer good", () => {
   });
 });
 
+/** Every word that is shown in an element, whatever it is nested in. */
+const words = (node: any): string => [node.textContent, ...node.children.map(words)].filter(Boolean).join("\n");
+
+describe("what a card says", () => {
+  const element = "e-1";
+  const approval = (taskId: string, more: object = {}) => ({
+    taskId, action: { kind: "code.run" }, target: "app", risk: "medium", reasonSummary: "because", askedBy: "agent", expiresAt: "2026-12-28T00:15:00.000Z", digest: "d", ...more,
+  });
+  const shows = (approvals: object[], codings: object[] = [], screenRuns: object[] = []) => openPage((request) => {
+    if (request === "GET /v1/sessions/one") return { body: { session: { id: "one", status: "ready", autonomyLevel: 2 }, approvals, tasks: [] } };
+    if (request === "GET /v1/sessions/one/screen-runs") return { body: screenRuns };
+    return request === "GET /v1/sessions/one/coding" ? { body: codings } : undefined;
+  }, "good");
+
+  it("names a password field, however the page writes the type", async () => {
+    const seen = { kind: "field", label: "PIN", page: "https://example.com/", readAt: "2026-12-28T00:00:00.000Z" };
+    for (const [type, isSecret] of [["password", true], ["PASSWORD", true], ["text", false], [undefined, false]] as const) {
+      const page = await shows([approval("t", { action: { kind: "browser.fill", element, text: "x" }, seen: { ...seen, type } })]);
+      expect(words(page.$("approvals")).includes("비밀번호 칸"), String(type)).toBe(isSecret);
+    }
+  });
+
+  it("does not say that code runs while a person has not agreed to it", async () => {
+    const run = { id: "r1", goal: "Add.", folder: "app", round: 2, files: [], broken: [], unchecked: [], canContinue: false, canCancel: true, executed: false };
+    const title = async (status: string, ...waiting: string[]) =>
+      (await shows(waiting.map((id) => approval(id)), [{ ...run, status }])).$("codings").children[0].children[0].textContent;
+    expect(await title("running", "code-r1-2-run")).toBe("실행 승인 대기 · Add.");
+    expect(await title("running")).toBe("코드 실행 중 · Add.");
+    expect(await title("checking", "code-r1-2-check")).toBe("문법 검사 승인 대기 · Add.");
+    expect(await title("checking")).toBe("문법 검사 중 · Add.");
+    expect(await title("writing", "code-r1-2-w2")).toBe("파일 저장 승인 대기 · Add.");
+    expect(await title("writing")).toBe("파일 저장 중 · Add.");
+    // what waits belongs to another run, or to another round
+    expect(await title("running", "code-r2-2-run", "code-r1-1-run", "code-r1-20-run", "t")).toBe("코드 실행 중 · Add.");
+  });
+
+  it("does not say that a page is acted on while a person has not agreed to it", async () => {
+    const run = { id: "r1", goal: "Order.", step: 2, moves: [], canContinue: false, canCancel: true };
+    const title = async (status: string, ...waiting: string[]) =>
+      (await shows(waiting.map((id) => approval(id)), [], [{ ...run, status }])).$("screenRuns").children[0].children[0].textContent;
+    expect(await title("acting", "screen-r1-2-act")).toBe("페이지 조작 승인 대기 · Order.");
+    expect(await title("acting")).toBe("페이지 조작 중 · Order.");
+    expect(await title("reading", "screen-r1-2-read")).toBe("페이지 읽기 승인 대기 · Order.");
+    expect(await title("reading")).toBe("페이지 읽는 중 · Order.");
+    expect(await title("acting", "screen-r2-2-act", "screen-r1-1-act", "code-r1-2-run")).toBe("페이지 조작 중 · Order.");
+  });
+});
+
 describe("what is said in a session", () => {
   const reply = (text: string): Answer => ({ body: events({ type: "token", text } as { type: string }, { type: "done" }) });
   const said = (page: Awaited<ReturnType<typeof openPage>>) => page.asked.filter((a) => a.request.endsWith("/chat")).at(-1);

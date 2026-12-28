@@ -22,3 +22,9 @@ docs
 **/.env.*
 **/*.pem
 **/*.key
+# What somebody keeps or restores by hand, see docs/DOCKER.md: the server's keys, who deleted what,
+# and backups. Those of the database are not encrypted.
+**/server.env
+**/deletions
+**/*.bak
+**/*.dump

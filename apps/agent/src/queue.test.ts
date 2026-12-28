@@ -290,3 +290,66 @@ describe("hearing that the runtime let an event go", () => {
     expect(dropNotice(9, 2)).toEqual({ seen: 2, note: null });
   });
 });
+
+/**
+ * What this agent watches is said once, at startup, and the runtime keeps it in memory. A runtime
+ * that restarted had forgotten it, and the body showed nothing being sensed while saves and
+ * window titles went on arriving.
+ */
+describe("a runtime that came back", () => {
+  it("is noticed on the first delivery after a failure, and only on that one", async () => {
+    let up = true;
+    let recovered = 0;
+    const queue = createSendQueue(
+      async () => {
+        if (!up) throw new Error("connection refused");
+      },
+      { onRecover: () => void (recovered += 1) },
+    );
+    await queue.send("a");
+    expect(recovered).toBe(0); // it was never away
+    up = false;
+    await queue.send("b");
+    await queue.send("c");
+    expect(recovered).toBe(0);
+    up = true;
+    await queue.send("d");
+    await queue.send("e");
+    expect(recovered).toBe(1);
+  });
+
+  it("lets the handler send, behind the event that found the runtime back", async () => {
+    let up = false;
+    const arrived: unknown[] = [];
+    const queue = createSendQueue(
+      async (p) => {
+        if (!up) throw new Error("connection refused");
+        arrived.push(p);
+      },
+      { onRecover: () => void queue.send("layers") },
+    );
+    await queue.send("lost");
+    up = true;
+    await queue.send("save");
+    await queue.send("next");
+    expect(arrived).toEqual(["save", "layers", "next"]);
+  });
+
+  it("keeps sending when the handler throws", async () => {
+    let up = false;
+    const arrived: unknown[] = [];
+    const queue = createSendQueue(
+      async (p) => {
+        if (!up) throw new Error("connection refused");
+        arrived.push(p);
+      },
+      { onRecover: () => { throw new Error("handler"); } },
+    );
+    await queue.send("lost");
+    up = true;
+    await queue.send("a");
+    await queue.send("b");
+    expect(arrived).toEqual(["a", "b"]);
+    expect(queue.dropped()).toBe(1);
+  });
+});

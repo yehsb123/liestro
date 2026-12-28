@@ -3,7 +3,7 @@ import { MAX_REASON_SUMMARY } from "@particle/contracts";
 import { ServerAction } from "./actions";
 import { askForJson } from "./agents";
 import type { ChatModel } from "./chat-stream";
-import type { PageReading } from "./element-target";
+import { isPasswordField, type PageReading } from "./element-target";
 
 /** Longest quote a judge may give for "the goal is met". */
 export const MAX_EVIDENCE = 300;
@@ -56,7 +56,7 @@ const flat = (text: string) => text.replace(/\s+/gu, " ").trim();
 
 /**
  * The judgement, or nothing when it does not fit the screen it is about: a quote that is not on the page,
- * an element that is not there, or text for something that is not a field. Pure.
+ * an element that is not there, or text for something that is not a field or is one for a password. Pure.
  *
  * A quote that is there shows that the judge did not make it up. It does not prove that the goal is met.
  */
@@ -71,7 +71,8 @@ export function readJudgement(raw: unknown, screen: PageReading): Judgement | un
   if (judgement.verdict === "act" && "element" in judgement.action) {
     const id = judgement.action.element;
     const element = screen.elements.find((e) => e.id === id);
-    if (!element || (judgement.action.kind === "browser.fill" && element.kind !== "field")) return undefined;
+    if (!element) return undefined;
+    if (judgement.action.kind === "browser.fill" && (element.kind !== "field" || isPasswordField(element))) return undefined;
   }
   return judgement;
 }

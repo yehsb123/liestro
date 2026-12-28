@@ -78,11 +78,14 @@ function within(approval: TaskApproval, time: string | undefined): boolean {
  * question is settled for the agent too. Repeating a read harms nothing.
  *
  * A task still marked `running` counts too: its runner may have died before it could say anything.
+ *
+ * Code is the exception once its run has ended. It has no network, so all it can have changed is the
+ * session's own files, and a person approves every run (ADR 0024).
  */
 export function repeatsUnknownOutcome(state: SessionState, task: Pick<ServerTask, "id" | "action" | "submittedBy">): boolean {
   if (task.submittedBy.kind === "user" || riskOf(task.action) === "read") return false;
   const same = (other: ServerTask) => other.id !== task.id && sameAction(other.action, task.action);
-  const open = state.tasks.filter((t) => (t.outcomeUnknown || t.status === "running") && same(t));
+  const open = state.tasks.filter((t) => ((t.outcomeUnknown && t.action.kind !== "code.run") || t.status === "running") && same(t));
   if (open.length === 0) return false;
   const settled = state.tasks.filter((t) => t.status === "succeeded" && t.submittedBy.kind === "user" && same(t));
   return open.some((u) => !settled.some((s) => Date.parse(s.createdAt) >= Date.parse(u.updatedAt)));

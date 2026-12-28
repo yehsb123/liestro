@@ -10,6 +10,9 @@ import { testDoublesAllowed } from "./test-doubles";
 /** Longest a credential may live. A longer one is refused even when it is signed. */
 export const MAX_IDENTITY_TTL_MS = 24 * 60 * 60 * 1_000;
 
+/** A machine's clock may be set back a little between issuing a credential and checking it. */
+const CLOCK_SET_BACK_MS = 5_000;
+
 /**
  * A worker is a kind of its own and never becomes an `Actor`, so it cannot send a command. All it
  * can do with its identity is redeem an execution grant made out to it.
@@ -98,7 +101,7 @@ export async function authenticate(
   const at = Date.parse(IsoTimestamp.parse(now));
   const from = Date.parse(claims.issuedAt);
   const until = Date.parse(claims.expiresAt);
-  if (from > at || until - from > MAX_IDENTITY_TTL_MS) return { ok: false, code: "unauthenticated" };
+  if (from > at + CLOCK_SET_BACK_MS || until - from > MAX_IDENTITY_TTL_MS) return { ok: false, code: "unauthenticated" };
   if (at >= until) return { ok: false, code: "identity_expired" };
   const subjects = subjectsOfClaims(claims);
   const isRevoked = () => deps.isRevoked(claims.credentialId, subjects);

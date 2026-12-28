@@ -27,7 +27,7 @@ nobody had to isolate.
 - **Isolation.** An executor needs a report signed by the `ServerHost`, and the container in it has
   to equal the spec this package works out. Otherwise `runTask` refuses before the task starts.
 - **Unknown outcomes.** An action that may have taken effect is not repeated by the agent. The owner
-  may submit it again.
+  may submit it again. ADR 0024 makes an exception for `code.run`.
 - **Failed checks.** A check or an audit write that fails stops the task.
 
 Plain actors and executors without isolation work only behind a switch that the package does not

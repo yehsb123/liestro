@@ -19,7 +19,7 @@ export function HeldNotice({ lang, held, onDismiss }: { lang: Lang; held: HeldMo
         {describeHold(held.codes, lang)}
         {held.retryMs !== undefined ? <b> · {fillTemplate(t("heldRetry", lang), { s: Math.ceil(held.retryMs / 1000) })}</b> : null}
       </span>
-      <button className="btn muted" style={{ padding: "2px 10px" }} onClick={onDismiss}>✕</button>
+      <button className="btn muted" style={{ padding: "2px 10px" }} aria-label={t("close", lang)} onClick={onDismiss}>✕</button>
     </div>
   );
 }

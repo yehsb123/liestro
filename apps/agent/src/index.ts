@@ -92,6 +92,8 @@ const queue = createSendQueue(async (event) => {
     process.stderr.write(
       `[particle-agent] an event was not delivered (${err instanceof Error ? err.message : String(err)}); ${queue.dropped()} not delivered so far\n`,
     ),
+  // the runtime may have been restarted, and what this sensor watches was held in its memory
+  onRecover: () => announce(),
 });
 function send(event: ReturnType<typeof matterEvent>): Promise<void> {
   return queue.send(event);
@@ -365,11 +367,13 @@ async function readWindow(frame: CaptureFrame): Promise<void> {
 function pipeOutput(): void {
   const tracker = new OutputTracker();
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const report = (sig: Signal): void => void send(matterEvent(SESSION, sig.source, sig.type, sig.severity, sig.payload));
   rl.on("line", (line) => {
     process.stdout.write(line + "\n"); // pass-through: your terminal sees exactly what the tool printed
     const sig: Signal | null = tracker.feed(line);
-    if (sig) void send(matterEvent(SESSION, sig.source, sig.type, sig.severity, sig.payload));
+    if (sig) report(sig);
   });
+  rl.on("close", () => tracker.end().forEach(report)); // a result may still be waiting for its next line
   process.stderr.write(`[particle-agent] sensing test/build transitions from stdin (summary lines only)\n`);
 }
 
@@ -443,4 +447,11 @@ const layers = [
   ...(sensingWindows ? ["windows"] : []),
   ...(sensingScreen ? screenLayers(CAPTURE_APPS) : []),
 ];
-void send(matterEvent(SESSION, "sensor", "sensor.layers_changed", "debug", { sensor: "agent", layers }));
+function announce(): void {
+  void send(matterEvent(SESSION, "sensor", "sensor.layers_changed", "debug", { sensor: "agent", layers }));
+}
+announce();
+// A runtime can restart between two events, when no send fails and nothing here notices. Said
+// again now and then, the indicator is wrong for minutes rather than until the agent restarts.
+const REANNOUNCE_MS = 300_000;
+setInterval(announce, REANNOUNCE_MS).unref(); // a pipe that ended must still let this process end

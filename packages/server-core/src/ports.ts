@@ -66,6 +66,8 @@ export interface TaskExecutor {
   execute(task: RunningTask, grant?: ExecutionGrant): Promise<TaskOutcome>;
   /** Stop a task that was cancelled while running. What it already did is not undone. */
   cancel(taskId: string): Promise<void>;
+  /** Set when `cancel` resolves only once nothing of the worker is running any more. */
+  readonly cancelEndsWorker?: boolean;
 }
 
 /**

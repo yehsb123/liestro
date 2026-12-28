@@ -200,9 +200,13 @@ export type PageField = { type?: unknown; autocomplete?: unknown; name?: unknown
  * A box matching this is left out of the payload entirely — not its value, which this sensor
  * never reads at all, but its label too. Over-matching costs one label; under-matching sends the
  * name of a box somebody is about to type a card number into, and the two are not comparable.
+ *
+ * A page joins these words its own way: "카드 번호", `cardNo`, `card_no`, `card_cvc`. So the
+ * spacing is optional, and `\b` is not relied on where a name can go on, because an underscore
+ * and the next word of a camel-cased name are both word characters to it.
  */
 const SECRET_FIELD =
-  /password|passwd|비밀번호|암호|card.?number|cardnumber|credit.?card|\bcard\b|\bcvc\b|\bcvv\b|security.code|카드번호|유효기간|보안코드/i;
+  /password|passwd|비밀\s*번호|암호|(?<!dis)card[\W_]*(?:no|num)|credit.?card|\bcard\b|cvc|cvv|security.code|카드\s*번호|유효\s*기간|보안\s*코드/i;
 
 /** Is this a box whose very existence this sensor keeps to itself? */
 export function isSecretField(field: PageField): boolean {
@@ -485,9 +489,25 @@ export function consentLayers(c: Consent): string[] {
 /**
  * Whether a hostname belongs to the runtime or the body itself — we never observe ourselves.
  * Covers the whole loopback family, including the IPv6 form a browser may hand us in brackets
- * and the 127.0.0.0/8 range, not just the two spellings people usually type.
+ * and the 127.0.0.0/8 range, not just the two spellings people usually type. Names under
+ * `.localhost` are this machine too: a browser never looks them up, and the installed body is
+ * served as `liestro.localhost`.
  */
 export function isSelfHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, "");
-  return h === "localhost" || h === "::1" || h === "0:0:0:0:0:0:0:1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+  return h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "0:0:0:0:0:0:0:1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/**
+ * Whether a page is one this sensor may say anything about: on the web, and neither the body nor
+ * the runtime. The runtime may be on another machine, so its host is compared as well as ours.
+ *
+ * Every layer that speaks about a page asks this one question. They used to ask parts of it each,
+ * and the parts that were missing were pages `docs/PRIVACY.md` promises are never observed. A
+ * page that does not say what it is counts as one of those.
+ */
+export function isObservablePage(url: unknown, runtimeUrl: string): boolean {
+  if (typeof url !== "string" || !isSensableUrl(url)) return false;
+  const host = hostOf(url);
+  return !isSelfHost(host) && host !== hostOf(runtimeUrl);
 }

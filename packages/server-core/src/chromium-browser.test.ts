@@ -17,6 +17,8 @@ class FakePage implements DriverPage {
   readonly done: string[] = [];
   submit = "보내기";
   sendsTo = "https://example.com/send";
+  /** what the driver does before it presses, with its way to ask for the element again */
+  beforePress = async (_again: () => Promise<DriverElement | undefined>): Promise<void> => {};
   /** a list with a button in every row, and all the buttons look the same */
   rows: string[] = [];
   url = () => this.at;
@@ -37,7 +39,10 @@ class FakePage implements DriverPage {
       getAttribute: async (attribute) => attributes[attribute] ?? null,
       innerText: async () => text,
       isVisible: async () => true,
-      click: async () => void this.done.push(`click ${name}`),
+      click: async ({ again }) => {
+        await this.beforePress(again);
+        this.done.push(`click ${name}`);
+      },
       fill: async (typed) => void this.done.push(`fill ${name} ${typed}`),
     };
   }
@@ -78,6 +83,18 @@ describe("the Chromium plugin", () => {
     expect(next.page.done).toEqual(["click button"]);
   });
 
+  it("says that a page could not be reached, and not that the browser broke", async () => {
+    const { page, perform } = setup().browser();
+    page.goto = async () => Promise.reject(Object.assign(new Error("no way"), { name: "UnreachableError" }));
+    expect(await perform(OPEN)).toEqual({ status: "failed", reason: "unreachable" });
+  });
+
+  it("says that a page was refused when nothing was sent there", async () => {
+    const { page, perform } = setup().browser();
+    page.goto = async () => Promise.reject(Object.assign(new Error("no way"), { name: "UnreachableError", nothingSent: true }));
+    expect(await perform(OPEN)).toEqual({ status: "failed", reason: "refused" });
+  });
+
   it("touches nothing when the element is not the one that was approved", async () => {
     const { browser, reading } = setup();
     const { page, perform } = browser();
@@ -86,6 +103,50 @@ describe("the Chromium plugin", () => {
     page.submit = "모두 삭제";
     expect(await perform({ kind: "browser.click", element: elements[1]!.id })).toEqual({ status: "element_changed" });
     expect(await perform({ kind: "browser.fill", element: elements[0]!.id, text: "x" })).toEqual({ status: "element_changed" });
+    expect(page.done).toEqual([]);
+  });
+
+  it("touches nothing when the element or its row changed while the others were read", async () => {
+    for (const change of ["words", "row"] as const) {
+      const { browser, reading } = setup();
+      const { page, perform } = browser();
+      await perform(OPEN);
+      page.rows = ["사과", "배"];
+      const { elements } = await reading(perform);
+      const wanted = change === "words" ? elements[1]! : elements.find((e) => e.near === "배")!;
+      let words = "보내기";
+      let row = "배";
+      const list = page.$$;
+      page.$$ = async (selector) => {
+        const found = await list(selector);
+        if (selector.startsWith("button")) {
+          found[0] = { ...found[0]!, innerText: async () => words };
+          found[2] = { ...found[2]!, surroundings: async () => ({ sendsTo: "", near: row }) };
+        }
+        // the fields are read after the buttons
+        if (selector.startsWith("input:not")) [words, row] = ["모두 삭제", "포도"];
+        return found;
+      };
+      expect(await perform({ kind: "browser.click", element: wanted.id }), change).toEqual({ status: "element_changed" });
+      expect(page.done).toEqual([]);
+    }
+  });
+
+  it("presses nothing when the element became another one while it could not be pressed", async () => {
+    const { browser, reading } = setup();
+    const { page, perform } = browser();
+    await perform(OPEN);
+    page.submit = "2개 주문";
+    const { elements } = await reading(perform);
+    const seen: boolean[] = [];
+    page.beforePress = async (again) => {
+      seen.push((await again()) !== undefined);
+      page.submit = "5개 주문";
+      seen.push((await again()) !== undefined);
+      throw Object.assign(new Error("5개 주문"), { name: "ElementChangedError" });
+    };
+    expect(await perform({ kind: "browser.click", element: elements[1]!.id })).toEqual({ status: "element_changed" });
+    expect(seen).toEqual([true, false]);
     expect(page.done).toEqual([]);
   });
 

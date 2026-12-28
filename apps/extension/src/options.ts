@@ -52,21 +52,40 @@ function save(): void {
   void chrome.storage.sync.set({ consent, token, runtimeUrl });
 }
 
+function showConsent(stored: unknown): void {
+  const c: Consent = { ...DEFAULT_CONSENT, ...((stored as Partial<Consent> | undefined) ?? {}) };
+  for (const id of ids) box(id).checked = c[id];
+}
+
+function showToken(stored: unknown): void {
+  box("token").value = typeof stored === "string" ? stored : "";
+}
+
+function showRuntimeUrl(stored: unknown): void {
+  box("runtimeUrl").value = typeof stored === "string" ? stored : "";
+  showDestination(stored);
+}
+
 async function load(): Promise<void> {
   const v = await chrome.storage.sync.get(["consent", "token", "runtimeUrl"]);
-  const c: Consent = { ...DEFAULT_CONSENT, ...((v.consent as Partial<Consent> | undefined) ?? {}) };
-  for (const id of ids) box(id).checked = c[id];
-  box("token").value = typeof v.token === "string" ? v.token : "";
-  box("runtimeUrl").value = typeof v.runtimeUrl === "string" ? v.runtimeUrl : "";
-  showDestination(v.runtimeUrl);
+  showConsent(v.consent);
+  showToken(v.token);
+  showRuntimeUrl(v.runtimeUrl);
 }
 
 localize();
 for (const id of ids) box(id).addEventListener("change", save);
 box("token").addEventListener("change", save);
 box("runtimeUrl").addEventListener("change", save);
-// another options tab, or anything else that writes it, is describing this sensor too
+const loaded = load();
+// `save` writes the whole form, so a tab left open has to follow what another one wrote: a box
+// still showing the old consent would put it back with the next click on any other box. Only what
+// changed is redrawn, and behind the first read, whose answer may be older than the change.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "sync" && changes.runtimeUrl) showDestination(changes.runtimeUrl.newValue);
+  if (area !== "sync") return;
+  void loaded.finally(() => {
+    if (changes.consent) showConsent(changes.consent.newValue);
+    if (changes.token) showToken(changes.token.newValue);
+    if (changes.runtimeUrl) showRuntimeUrl(changes.runtimeUrl.newValue);
+  });
 });
-void load();

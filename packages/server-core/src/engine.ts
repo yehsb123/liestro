@@ -401,15 +401,17 @@ export function refuseStep(
 export function applyCommand(state: SessionState, command: unknown, context: CommandContext): StepResult {
   const ctx = checkContext(context);
   const refuse = (code: RefusalCode, about: Record<string, unknown>) => refuseStep(state, code, about, ctx);
+  const stranger = ctx.actor.kind === "user" && ctx.actor.id !== state.session.ownerId;
 
   const parsed = SessionCommand.safeParse(command);
   // what an unreadable command said is not copied into the trail
-  if (!parsed.success) return refuse("invalid_command", {});
+  // a stranger hears the same whatever they sent, or the answer tells them that there is a session
+  if (!parsed.success) return refuse(stranger ? "not_owner" : "invalid_command", {});
   const cmd = parsed.data;
   const about = { command: cmd.type, ...("taskId" in cmd ? { taskId: cmd.taskId } : {}) };
 
+  if (stranger) return refuse("not_owner", about);
   if (!COMMAND_ACTORS[cmd.type].includes(ctx.actor.kind)) return refuse("actor_not_allowed", about);
-  if (ctx.actor.kind === "user" && ctx.actor.id !== state.session.ownerId) return refuse("not_owner", about);
   if (state.session.status === "stopped") return refuse("session_stopped", about);
 
   const work = begin(state, ctx);

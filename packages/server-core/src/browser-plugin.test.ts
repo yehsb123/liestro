@@ -28,7 +28,7 @@ class FakePlugin implements BrowserPlugin {
     contract: 1,
     name: "fake",
     version: "0",
-    actions: ["browser.read", "browser.click", "browser.fill_credential"],
+    actions: ["browser.read", "browser.open", "browser.click", "browser.fill_credential"],
   };
   readonly performed: BrowserRequest[] = [];
   readonly typed: string[] = [];
@@ -115,6 +115,21 @@ describe("a plugin's answer", () => {
     plugin.answer = { status: "element_changed" };
     await run();
     expect(await failure()).toContain("element changed");
+  });
+
+  it("lets an agent open an address again when nothing was sent there, and not when that is not known", async () => {
+    const open: ServerAction = { kind: "browser.open", url: "https://shop.example.com/" };
+    for (const [reason, isKnown] of [["refused", true], ["unreachable", false], ["timeout", false]] as const) {
+      const { store, approve, plugin, run, failure } = await setup(open);
+      await approve();
+      plugin.answer = { status: "failed", reason };
+      await run();
+      expect((await store.load("s"))?.tasks[0]).toMatchObject({ status: "failed" });
+      expect((await store.load("s"))?.tasks[0]?.outcomeUnknown, reason).toBe(isKnown ? undefined : true);
+      if (isKnown) expect(await failure()).toContain("session's list");
+      const again = await dispatch(store, "s", { type: "task.submit", taskId: "t2", action: open, reasonSummary: "again" }, { now, actor: agent });
+      expect(again.ok ? "ok" : again.code, reason).toBe(isKnown ? "ok" : "outcome_unknown");
+    }
   });
 
   it("is not repeated when it is words a page could have written", async () => {

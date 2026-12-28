@@ -7,11 +7,18 @@ const CALL_MS = 20_000;
 /** What the page says after a click is waited for this long, before it is asked whether it is loading. */
 const SETTLE_MS = 1_000;
 const RETRY_MS = 100;
+/** How long an element that was found again may be followed while it moves, before it is looked for once more. */
+const FOLLOW_MS = 1_000;
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_MATCHES = 2_000;
 const MAX_TEXT = 200_000;
 const MAX_ATTRIBUTE = 2_000;
 const MAX_NEAR = 200;
+const MAX_OWN_TEXT = 200;
+/** Far more of a row than is shown, so that what comes in under the mouse does not push the shown words out. */
+const MAX_ROW = 10_000;
+/** Outside the page, where the mouse is over nothing. */
+const AWAY = { x: -1, y: -1 };
 /** The world our own functions run in: they see the page's elements, and the page cannot change them. */
 const WORLD = "liestro";
 /** What the program in the worker says when Chromium could not lock its own processes in. */
@@ -38,6 +45,7 @@ const FrameTree = z.object({ frameTree: z.object({ frame: Frame }) });
 const OfFrame = z.object({ frameId: z.string() });
 const Lifecycle = z.object({ frameId: z.string(), loaderId: z.string(), name: z.string() });
 const Moved = z.object({ frameId: z.string(), url: z.string() });
+const Requested = z.object({ requestId: z.string(), loaderId: z.string(), redirectResponse: z.unknown().optional() });
 const Dialog = z.object({ type: z.string() });
 const Navigated = z.object({ loaderId: z.string().optional(), errorText: z.string().optional() });
 const World = z.object({ executionContextId: z.number().int() });
@@ -49,11 +57,29 @@ const Properties = z.object({
   result: z.array(z.object({ name: z.string(), value: z.object({ objectId: z.string().optional() }).optional() })),
 });
 const Surroundings = z.object({ sendsTo: z.string(), near: z.string() });
-const Point = z.object({ x: z.number(), y: z.number() }).nullable();
+const Spot = z.object({ x: z.number(), y: z.number(), look: z.string(), row: z.array(z.string()) }).nullable();
 
 /** Named as Playwright names it, because `ChromiumPlugin` tells it apart by that. */
 class TimeoutError extends Error {
   override readonly name = "TimeoutError";
+}
+
+/** The proxy had no way there: the host is not on the session's list, or it does not answer. */
+class UnreachableError extends Error {
+  override readonly name = "UnreachableError";
+
+  constructor(
+    message: string,
+    /** It is certain that no site was asked for anything. */
+    readonly nothingSent: boolean,
+  ) {
+    super(message);
+  }
+}
+
+/** What would be pressed is not the element that was approved any more. Nothing was pressed. */
+class ElementChangedError extends Error {
+  override readonly name = "ElementChangedError";
 }
 
 type Waiting = { resolve: (result: unknown) => void; reject: (error: Error) => void; sessionId?: string };
@@ -174,6 +200,9 @@ export class CdpConnection {
   }
 }
 
+/** What the proxy let this browser through to: whether a host was ever among it, and how often it did so far. */
+export type LetThrough = { has(host: string): boolean; times(): number };
+
 /** One tab. `start` has to be awaited before anything else is asked of it. */
 class CdpPage implements DriverTab {
   private frameId = "";
@@ -182,13 +211,18 @@ class CdpPage implements DriverTab {
   private loader = "";
   private loadedLoader = "";
   private loading = false;
+  /** the documents asked for since the last `goto` began; a redirect is told of once more under the same id */
+  private requested: { loaderId: string; isRedirect: boolean }[] = [];
   private readonly shown = new Set<string>();
   private readonly watchers = new Set<() => void>();
+  /** the mouse of the last press stays where it was, also when the next task begins */
+  mouseIsOver = false;
 
   constructor(
     private readonly connection: CdpConnection,
     readonly sessionId: string,
     readonly targetId: string,
+    private readonly letThrough: LetThrough | undefined,
   ) {}
 
   send(method: string, params: object = {}, timeoutMs?: number): Promise<unknown> {
@@ -226,6 +260,10 @@ class CdpPage implements DriverTab {
       }
     } else if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading") {
       if (OfFrame.parse(params).frameId === this.frameId) this.loading = method === "Page.frameStartedLoading";
+    } else if (method === "Network.requestWillBeSent") {
+      const { requestId, loaderId, redirectResponse } = Requested.parse(params);
+      // the request for a document goes by the name of its loader, and those for what is in it do not
+      if (requestId === loaderId) this.requested.push({ loaderId, isRedirect: redirectResponse !== undefined });
     } else if (method === "Page.javascriptDialogOpening") {
       // nobody is there to answer, so the answer is no, except to "leave this page?"
       const accept = Dialog.parse(params).type === "beforeunload";
@@ -245,13 +283,30 @@ class CdpPage implements DriverTab {
 
   async goto(url: string, { timeout }: { timeout: number }): Promise<void> {
     const deadline = Date.now() + timeout;
+    const before = this.letThrough?.times();
+    this.requested = [];
     // what Chromium says went wrong may quote the address, which may hold something private
     const { loaderId, errorText } = Navigated.parse(await this.send("Page.navigate", { url }, timeout));
+    if (errorText === "net::ERR_TUNNEL_CONNECTION_FAILED") {
+      const isFirst = this.letThrough?.times() === before && this.wentNowhere(new URL(url).hostname, loaderId);
+      throw new UnreachableError("the page could not be reached", isFirst);
+    }
     if (errorText) throw new Error("the page could not be opened");
     if (loaderId === undefined) return; // only the part after the # is another
     // a page may lead on to the next one before it is there itself
     const there = () => this.shown.has(loaderId) && this.loadedLoader === this.loader;
     if (!(await this.until(there, deadline))) throw new TimeoutError("the page took too long");
+  }
+
+  /**
+   * Whether a page that could not be reached was the first one asked for, at a host the proxy never let
+   * this browser through to. The proxy alone cannot tell: a redirect may come out of the cache an earlier
+   * browser left, and lead to a host whose connection is still open. Chromium tells of every request of a
+   * navigation, and of each redirect, before it says how it ended. When it told of none, nothing is certain.
+   */
+  private wentNowhere(host: string, loaderId: string | undefined): boolean {
+    const steps = this.requested.filter((asked) => asked.loaderId === loaderId);
+    return this.letThrough?.has(host) === false && steps.length === 1 && !steps[0]?.isRedirect;
   }
 
   async $$(selector: string): Promise<DriverElement[]> {
@@ -327,19 +382,38 @@ class CdpElement implements DriverElement {
   /**
    * Press the element with the mouse, in its middle, and only while it is what lies there on top. That
    * is asked again once the mouse is over it, because a page may react to that by moving something.
+   *
+   * Whether it is still the approved one is asked before the mouse comes: a row that shows more under the
+   * mouse would be taken for another one. The mouse of an earlier press may be there already, and is taken
+   * away when the element is not found. That is not done first, because some are there only under the mouse.
+   * From then on what the element itself says must stay the same, and its row may only get more words. Both
+   * are read together with where it is, right before the press.
    */
-  async click({ timeout }: { timeout: number }): Promise<void> {
+  async click({ timeout, again }: Parameters<DriverElement["click"]>[0]): Promise<void> {
     const deadline = Date.now() + timeout;
+    let approved: { look: string; row: string[]; until: number } | undefined;
     for (;;) {
-      const point = Point.parse(await this.call(WHERE_TO_CLICK));
-      if (point) {
-        await this.mouse("mouseMoved", point);
-        const still = Point.parse(await this.call(WHERE_TO_CLICK));
-        if (still?.x === point.x && still.y === point.y) {
-          await this.mouse("mousePressed", point);
-          await this.mouse("mouseReleased", point);
+      const spot = await this.whereToClick();
+      if (spot) {
+        if (!approved || Date.now() > approved.until) {
+          if (!(await this.isSame(await again()))) {
+            if (!this.page.mouseIsOver) throw new ElementChangedError("the element changed before it was pressed");
+            await this.mouse("mouseMoved", AWAY);
+            continue;
+          }
+          // read before it was looked for, so a change during that shows below
+          approved = { look: spot.look, row: shownOf(spot.row), until: Date.now() + FOLLOW_MS };
+        }
+        await this.mouse("mouseMoved", spot);
+        const still = await this.whereToClick();
+        if (still && (still.look !== approved.look || !hasInOrder(still.row, approved.row))) throw new ElementChangedError("the element changed before it was pressed");
+        if (still?.x === spot.x && still.y === spot.y && Date.now() <= deadline) {
+          await this.mouse("mousePressed", spot);
+          await this.mouse("mouseReleased", spot);
           return this.page.settle(deadline);
         }
+      } else {
+        approved = undefined; // it may be another one when it comes back
       }
       if (Date.now() > deadline) throw new TimeoutError("the element could not be clicked");
       await pause(RETRY_MS);
@@ -350,14 +424,29 @@ class CdpElement implements DriverElement {
     if ((await this.call(FILL, [text], timeout)) !== true) throw new Error("the field cannot be filled in");
   }
 
-  private async mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", point: { x: number; y: number }): Promise<void> {
+  private async whereToClick(): Promise<z.infer<typeof Spot>> {
+    return Spot.parse(await this.call(WHERE_TO_CLICK));
+  }
+
+  /** The same words may be on another element by now, so it is not enough that there is one. */
+  private async isSame(other: DriverElement | undefined): Promise<boolean> {
+    if (other === this) return true;
+    if (!(other instanceof CdpElement)) return false;
+    return z.boolean().parse(await this.callWith(IS_SAME, [{ objectId: other.objectId }]));
+  }
+
+  private async mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", { x, y }: { x: number; y: number }): Promise<void> {
     const button = type === "mouseMoved" ? {} : { button: "left", clickCount: 1 };
-    await this.page.send("Input.dispatchMouseEvent", { type, ...point, ...button });
+    await this.page.send("Input.dispatchMouseEvent", { type, x, y, ...button });
+    this.page.mouseIsOver = x >= 0;
   }
 
   /** `source` is one of the functions below; what was approved goes in as an argument, never as code. */
-  private async call(source: string, values: readonly string[] = [], timeoutMs?: number): Promise<unknown> {
-    const args = values.map((value) => ({ value }));
+  private call(source: string, values: readonly string[] = [], timeoutMs?: number): Promise<unknown> {
+    return this.callWith(source, values.map((value) => ({ value })), timeoutMs);
+  }
+
+  private async callWith(source: string, args: readonly ({ value: string } | { objectId: string })[], timeoutMs?: number): Promise<unknown> {
     const params = { objectId: this.objectId, functionDeclaration: source, arguments: args, returnByValue: true };
     return answered(await this.page.send("Runtime.callFunctionOn", params, timeoutMs)).result.value;
   }
@@ -369,12 +458,16 @@ export class CdpBrowser implements DriverContext {
   private readonly starting: Promise<void>[] = [];
   private onPage?: (page: DriverTab) => void;
 
-  private constructor(private readonly connection: CdpConnection) {
+  private constructor(
+    private readonly connection: CdpConnection,
+    private readonly letThrough: LetThrough | undefined,
+  ) {
     connection.on((event) => this.hear(event));
   }
 
-  static async connect(connection: CdpConnection): Promise<CdpBrowser> {
-    const browser = new CdpBrowser(connection);
+  /** Without `letThrough` it is never certain that nothing was sent. */
+  static async connect(connection: CdpConnection, letThrough?: LetThrough): Promise<CdpBrowser> {
+    const browser = new CdpBrowser(connection, letThrough);
     await connection.send("Browser.setDownloadBehavior", { behavior: "deny" });
     // the tabs that are there are announced before this is answered; one that comes later waits for us
     await connection.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
@@ -418,7 +511,7 @@ export class CdpBrowser implements DriverContext {
     if (event.method === "Target.attachedToTarget") {
       const { sessionId, targetInfo } = Attached.parse(event.params);
       if (targetInfo.type !== "page") return; // a worker without a page stays where it waits
-      const tab = new CdpPage(this.connection, sessionId, targetInfo.targetId);
+      const tab = new CdpPage(this.connection, sessionId, targetInfo.targetId, this.letThrough);
       this.tabs.set(sessionId, tab);
       if (this.onPage) return this.onPage(tab);
       const started = tab.start();
@@ -458,11 +551,17 @@ const INNER_TEXT = `function () {
   return String(this.innerText ?? this.textContent ?? "").slice(0, ${MAX_TEXT});
 }`;
 
+const IS_SAME = `function (other) {
+  return this === other;
+}`;
+
 const IS_VISIBLE = `function () {
   if (!this.isConnected || getComputedStyle(this).visibility !== "visible") return false;
   const box = this.getBoundingClientRect();
   return box.width > 0 && box.height > 0;
 }`;
+
+const ROW = "li, tr, article, fieldset, [role=row], [role=listitem]";
 
 /**
  * A field that is called like one of its form's properties hides that property, also from us. So a
@@ -482,12 +581,32 @@ export const SURROUNDINGS = `function () {
       sendsTo = written;
     }
   }
-  const row = "li, tr, article, fieldset, [role=row], [role=listitem]";
-  const around = this.parentElement && Element.prototype.closest.call(this.parentElement, row);
+  const around = this.parentElement && Element.prototype.closest.call(this.parentElement, ${JSON.stringify(ROW)});
   const near = around ? String(around.innerText || "").replace(/\\s+/g, " ").trim() : "";
   return { sendsTo: sendsTo.slice(0, ${MAX_ATTRIBUTE}), near: near.slice(0, ${MAX_NEAR}) };
 }`;
 
+/** The words of a row a person is shown: those that begin within the length of `near`. */
+function shownOf(row: readonly string[]): string[] {
+  let length = 0;
+  return row.filter((word) => {
+    const begins = length;
+    length += word.length + 1;
+    return begins < MAX_NEAR;
+  });
+}
+
+function hasInOrder(row: readonly string[], words: readonly string[]): boolean {
+  let found = 0;
+  for (const word of row) if (word === words[found]) found += 1;
+  return found === words.length;
+}
+
+/**
+ * Where to press, and in the same moment `look`: all of the element itself that goes into its id, and the
+ * address of the page. What a list or a text field holds is left out. `row` is the words of the row around it,
+ * taken from each text by itself: `innerText` writes two buttons without a space between them as one word.
+ */
 const WHERE_TO_CLICK = `function () {
   if (!this.isConnected || this.disabled) return null;
   this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
@@ -497,7 +616,22 @@ const WHERE_TO_CLICK = `function () {
   const x = box.left + box.width / 2;
   const y = box.top + box.height / 2;
   const top = document.elementFromPoint(x, y);
-  return top && this.contains(top) ? { x, y } : null;
+  if (!top || !this.contains(top)) return null;
+  const holds = this.localName === "select" || this.localName === "textarea";
+  const text = holds ? "" : String(this.innerText || "").trim().slice(0, ${MAX_OWN_TEXT});
+  const names = ["role", "type", "aria-label", "value", "alt", "placeholder", "name"];
+  const own = names.map((name) => (this.getAttribute(name) || "").slice(0, ${MAX_ATTRIBUTE}));
+  const { sendsTo } = (${SURROUNDINGS}).call(this);
+  const around = this.parentElement && Element.prototype.closest.call(this.parentElement, ${JSON.stringify(ROW)});
+  const row = [];
+  const texts = around ? document.createTreeWalker(around, NodeFilter.SHOW_TEXT) : null;
+  for (let left = ${MAX_ROW}; texts && left > 0 && texts.nextNode(); ) {
+    const { data, parentElement } = texts.currentNode;
+    if (!data.trim() || !parentElement.checkVisibility({ visibilityProperty: true })) continue;
+    row.push(...data.slice(0, left).trim().split(/\\s+/));
+    left -= data.length;
+  }
+  return { x, y, look: JSON.stringify([location.href, this.localName, text, own, sendsTo]), row };
 }`;
 
 /** The value is set past whatever the page put in the way, and then the page is told of it. */

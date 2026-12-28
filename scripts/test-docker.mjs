@@ -38,7 +38,7 @@ pnpm --filter @particle/server-core test && pnpm --filter @particle/persistence 
 // process moves down one level first. The server image does the same in container.ts.
 const bwrap = `set -e
 # the last five are what a desktop and a browser worker run
-apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends bubblewrap curl ca-certificates xvfb openbox ffmpeg xdotool chromium >/dev/null 2>&1
+{ apt-get update -qq && apt-get install -y -qq --no-install-recommends bubblewrap curl ca-certificates xvfb openbox ffmpeg xdotool chromium; } >/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
 ${install} >/tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }
 mkdir -p /sys/fs/cgroup/init
 for pid in $(cat /sys/fs/cgroup/cgroup.procs); do echo "$pid" > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true; done

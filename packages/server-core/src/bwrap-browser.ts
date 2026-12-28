@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lchown, realpath, rm } from "node:fs/promises";
+import { lchown, open, realpath, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -116,6 +116,10 @@ export class BwrapBrowserWorkers implements BrowserWorkers {
       throw new SandboxUnavailable(`there is no Chromium at ${chromium}`);
     });
     if (!bin.startsWith("/usr/")) throw new SandboxUnavailable(`${bin} is not in /usr, which is all a worker sees`);
+    // Debian's /usr/bin/chromium runs here and not in a worker, where the settings it reads are not there
+    if (await isScript(bin)) {
+      throw new SandboxUnavailable(`${bin} is a script; give the program it starts, on Debian /usr/lib/chromium/chromium`);
+    }
     const { stdout } = await promisify(execFile)(chromium, ["--version"], { timeout: 15_000 }).catch(() => {
       throw new SandboxUnavailable(`${chromium} could not be started`);
     });
@@ -144,11 +148,20 @@ export class BwrapBrowserWorkers implements BrowserWorkers {
     }
 
     let checked = false;
+    /** Noted before anything is dialled, and for as long as this browser runs: a connection may still be open. */
+    const letThrough = new Set<string>();
+    let times = 0;
     const proxy = createEgressProxy({
       ...egress,
       allows: sessionAllows(sessions, sessionId),
       // the server's own two questions are not something the session did
-      record: async (attempt) => (checked ? log.add(sessionId, "proxy", attempt) : undefined),
+      record: async (attempt) => {
+        if (attempt.outcome === "allowed" && attempt.host) {
+          letThrough.add(attempt.host);
+          times += 1;
+        }
+        if (checked) await log.add(sessionId, "proxy", attempt);
+      },
     });
     const remove = async () => {
       try {
@@ -187,7 +200,8 @@ export class BwrapBrowserWorkers implements BrowserWorkers {
             port: Number(new URL(launch.options.proxy.server).port),
             socket: `${mount.target}/${name}`,
           };
-          return CdpBrowser.connect(new CdpConnection(worker.talk(["node", "-e", BROWSER_PROGRAM, JSON.stringify(settings)])));
+          const connection = new CdpConnection(worker.talk(["node", "-e", BROWSER_PROGRAM, JSON.stringify(settings)]));
+          return CdpBrowser.connect(connection, { has: (host) => letThrough.has(host), times: () => times });
         },
         remove,
       };
@@ -195,6 +209,16 @@ export class BwrapBrowserWorkers implements BrowserWorkers {
       await remove().catch(() => undefined);
       throw error;
     }
+  }
+}
+
+async function isScript(path: string): Promise<boolean> {
+  const file = await open(path);
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(2), 0, 2, 0);
+    return buffer.toString("latin1", 0, bytesRead) === "#!";
+  } finally {
+    await file.close();
   }
 }
 
