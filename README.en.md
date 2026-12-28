@@ -10,6 +10,16 @@ What you can use today is **Particle AI**, the project Liestro grew out of. It n
 
 [한국어](README.md) | [5-minute quickstart](QUICKSTART.md) | [In detail](docs/PARTICLE_AI.en.md) | [Docker (Korean)](docs/DOCKER.md) | [Status](docs/STATUS.md)
 
+## On the phone
+
+Before an agent runs code or presses a button, a request appears on your phone. It starts only after you approve it. The page is in Korean for now.
+
+| Approving a code run | Approving a press on a link |
+|---|---|
+| <img src="docs/assets/phone-approve-run.png" width="320" alt="Phone page asking to approve or reject running main.mjs; the coding card says it waits for approval"> | <img src="docs/assets/phone-approve-click.png" width="320" alt="Phone page showing the name of a link, the address it opens and the page it is on, before it is pressed"> |
+
+This page is in development. The pictures were taken on 28 December 2026 in desktop Chrome at phone size, with a stand-in for the model that gives fixed answers.
+
 ## Run it
 
 No API key or settings file is needed. Without a key, a deterministic mock model answers.
