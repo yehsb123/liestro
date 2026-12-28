@@ -159,8 +159,11 @@ describe.skipIf(!existsSync(CHROMIUM))("a real Chromium in a worker", () => {
     const outputs: string[] = [];
     const plugin = new ChromiumPlugin("s", shop, new Map(), async (text) => `out-${outputs.push(text)}`);
     const perform = (action: ServerAction) => plugin.perform({ sessionId: "s", taskId: "t", action });
-    await perform({ kind: "browser.read" });
-    return { perform, elements: (JSON.parse(outputs[0]!) as PageReading).elements };
+    const read = async () => {
+      await perform({ kind: "browser.read" });
+      return (JSON.parse(outputs.at(-1)!) as PageReading).elements;
+    };
+    return { perform, read, elements: await read() };
   };
 
   it("presses a button in a row that shows more while the mouse is over it", async () => {
@@ -169,16 +172,40 @@ describe.skipIf(!existsSync(CHROMIUM))("a real Chromium in a worker", () => {
       const remove = `<button onclick="document.title = 'deleted ' + this.parentElement.dataset.name">Delete</button>`;
       const edit = `<span class="more">2 days ago <button>Edit</button></span>`;
       const style = "<style>.more { display: none } li:hover .more { display: inline }</style>";
-      // in the second list the button moves aside to make room
-      for (const inRow of [`${remove} ${edit}`, `${edit} ${remove}`]) {
+      // in the second list the button moves aside to make room, and in the third no space parts the words
+      for (const inRow of [`${remove} ${edit}`, `${edit} ${remove}`, `${remove}${edit}`]) {
         const rows = ["Apple", "Pear"].map((name) => `<li data-name="${name}">${name} ${inRow}</li>`).join("");
-        // away from where the mouse was left by the list before
-        const { perform, elements } = await shopWith(page, `<title>list</title>${style}<ul style="margin-top:${inRow.startsWith("<b") ? 40 : 300}px">${rows}</ul>`);
+        const { perform, elements } = await shopWith(page, `<title>list</title>${style}<ul>${rows}</ul>`);
         const pear = elements.find((e) => e.label === "Delete" && e.near?.startsWith("Pear"));
         expect(elements.map((e) => e.label)).toEqual(["Delete", "Delete"]);
         expect(await perform({ kind: "browser.click", element: pear!.id }), inRow).toEqual({ status: "done" });
         expect(await page.title()).toBe("deleted Pear");
       }
+    } finally {
+      await close();
+    }
+  });
+
+  it("presses one row after another, though the mouse stays in the middle of the page", async () => {
+    const { page, close } = await launch(`it-${randomUUID()}`);
+    try {
+      const press = (what: string) => `onclick="document.title = '${what} ' + this.closest('li').dataset.name"`;
+      const row = (n: number) => `<li data-name="${n}">Order ${n} <button ${press("deleted")}>Delete</button> <span class="more">2 days ago <button ${press("edited")}>Edit</button></span></li>`;
+      const style = "<style>li { height: 40px } .more { display: none } li:hover .more { display: inline }</style>";
+      const { perform, read, elements } = await shopWith(page, `<title>list</title>${style}<ul>${Array.from({ length: 60 }, (_, n) => row(n)).join("")}</ul>`);
+      const pressed = async (from: PageReading["elements"], label: string, near: RegExp) => {
+        const result = await perform({ kind: "browser.click", element: from.find((e) => e.label === label && near.test(e.near ?? ""))!.id });
+        return [result, await page.title()];
+      };
+      expect(await pressed(elements, "Delete", /^Order 20 /)).toEqual([{ status: "done" }, "deleted 20"]);
+      expect(await pressed(elements, "Delete", /^Order 30 /)).toEqual([{ status: "done" }, "deleted 30"]);
+      // what is there only while the mouse is can be pressed too
+      const later = await read();
+      expect(later.filter((e) => e.label === "Edit")).toHaveLength(1);
+      const edit = later.find((e) => e.label === "Edit")!;
+      expect(await perform({ kind: "browser.click", element: edit.id })).toEqual({ status: "done" });
+      expect(await page.title()).toBe("edited 30");
+      expect(await pressed(later, "Delete", /^Order 31 /)).toEqual([{ status: "done" }, "deleted 31"]);
     } finally {
       await close();
     }
@@ -193,6 +220,8 @@ describe.skipIf(!existsSync(CHROMIUM))("a real Chromium in a worker", () => {
         // the elements stay the same ones, as in a list that fills its rows anew
         ["its row", `<ul><li><b>Apple</b> ${button()}</li><li><b>Pear</b> ${button()}</li></ul>`, "document.querySelectorAll('b')[1].textContent = 'Fig'"],
         ["the mouse", `<p>${button(`onmouseenter="this.textContent = 'Order 5'"`)}</p>`, ""],
+        // far into the row, and more words come in as well
+        ["the mouse, its row", `<ul><li onmouseenter="this.querySelector('b').textContent = 'number 5'; this.append('just now')">${"word ".repeat(30)}<b>number 2</b> ${button()}</li></ul>`, ""],
       ] as const;
       for (const [what, html, change] of cases) {
         // typing into the field is the test's way to change the page. The third look is the one right before the press.

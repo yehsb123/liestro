@@ -20,7 +20,9 @@ after a new row the approved "second Delete" was the one of another row.
 - **160 bits instead of 96,** because the page chooses what goes in and could search for two with the same id.
 - When any of it changes, the answer is `element_changed` and nothing is pressed. That is asked again when
   the button can be pressed, because one that is covered or disabled at first is waited for. Once the mouse is
-  over it only the element itself is compared, because a row may show more under the mouse.
+  over it the element itself must be the same, and the words of its row must all still be there in their order.
+  More words may come in, because a row may show more under the mouse. When the element is not found while the
+  mouse of an earlier press is still on the page, the mouse is taken away and it is looked for once more.
 
 ## Decision: the card
 
@@ -43,6 +45,9 @@ after a new row the approved "second Delete" was the one of another row.
   way to ask for the element once more. A Playwright launcher has to add both.
 - Not covered: what a page's script does when a button is pressed. The address on the card is what the markup
   says. Labels are cut at 200 characters and addresses at 2,000, and what comes after is not compared.
-- Not covered either: a page that puts another row around the same button after that last look at the row, about
-  a second before the press at most, or whose button goes back and forth between two labels in that time.
+- A row that takes words away under the mouse, such as a date that makes room for buttons, ends in
+  `element_changed` too.
+- Not covered either: a row or a button that changes and changes back while the elements are read, and a changed
+  row whose old words are all still there in their order, such as "2" that became "5" where "2 days ago" came in
+  behind it. Of a long row only the part that is shown is compared.
 - `desktop.click` always shows the warning, because nothing reads a desktop's elements yet.

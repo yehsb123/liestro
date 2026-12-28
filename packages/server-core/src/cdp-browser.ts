@@ -15,6 +15,10 @@ const MAX_TEXT = 200_000;
 const MAX_ATTRIBUTE = 2_000;
 const MAX_NEAR = 200;
 const MAX_OWN_TEXT = 200;
+/** Far more of a row than is shown, so that what comes in under the mouse does not push the shown words out. */
+const MAX_ROW = 10_000;
+/** Outside the page, where the mouse is over nothing. */
+const AWAY = { x: -1, y: -1 };
 /** The world our own functions run in: they see the page's elements, and the page cannot change them. */
 const WORLD = "liestro";
 /** What the program in the worker says when Chromium could not lock its own processes in. */
@@ -53,7 +57,7 @@ const Properties = z.object({
   result: z.array(z.object({ name: z.string(), value: z.object({ objectId: z.string().optional() }).optional() })),
 });
 const Surroundings = z.object({ sendsTo: z.string(), near: z.string() });
-const Spot = z.object({ x: z.number(), y: z.number(), look: z.string() }).nullable();
+const Spot = z.object({ x: z.number(), y: z.number(), look: z.string(), row: z.array(z.string()) }).nullable();
 
 /** Named as Playwright names it, because `ChromiumPlugin` tells it apart by that. */
 class TimeoutError extends Error {
@@ -211,6 +215,8 @@ class CdpPage implements DriverTab {
   private requested: { loaderId: string; isRedirect: boolean }[] = [];
   private readonly shown = new Set<string>();
   private readonly watchers = new Set<() => void>();
+  /** the mouse of the last press stays where it was, also when the next task begins */
+  mouseIsOver = false;
 
   constructor(
     private readonly connection: CdpConnection,
@@ -378,23 +384,29 @@ class CdpElement implements DriverElement {
    * is asked again once the mouse is over it, because a page may react to that by moving something.
    *
    * Whether it is still the approved one is asked before the mouse comes: a row that shows more under the
-   * mouse would be taken for another one. From then on what the element itself says must stay the same,
-   * and that is read together with where it is, right before the press.
+   * mouse would be taken for another one. The mouse of an earlier press may be there already, and is taken
+   * away when the element is not found. That is not done first, because some are there only under the mouse.
+   * From then on what the element itself says must stay the same, and its row may only get more words. Both
+   * are read together with where it is, right before the press.
    */
   async click({ timeout, again }: Parameters<DriverElement["click"]>[0]): Promise<void> {
     const deadline = Date.now() + timeout;
-    let approved: { look: string; until: number } | undefined;
+    let approved: { look: string; row: string[]; until: number } | undefined;
     for (;;) {
       const spot = await this.whereToClick();
       if (spot) {
         if (!approved || Date.now() > approved.until) {
-          if (!(await this.isSame(await again()))) throw new ElementChangedError("the element changed before it was pressed");
+          if (!(await this.isSame(await again()))) {
+            if (!this.page.mouseIsOver) throw new ElementChangedError("the element changed before it was pressed");
+            await this.mouse("mouseMoved", AWAY);
+            continue;
+          }
           // read before it was looked for, so a change during that shows below
-          approved = { look: spot.look, until: Date.now() + FOLLOW_MS };
+          approved = { look: spot.look, row: shownOf(spot.row), until: Date.now() + FOLLOW_MS };
         }
         await this.mouse("mouseMoved", spot);
         const still = await this.whereToClick();
-        if (still && still.look !== approved.look) throw new ElementChangedError("the element changed before it was pressed");
+        if (still && (still.look !== approved.look || !hasInOrder(still.row, approved.row))) throw new ElementChangedError("the element changed before it was pressed");
         if (still?.x === spot.x && still.y === spot.y && Date.now() <= deadline) {
           await this.mouse("mousePressed", spot);
           await this.mouse("mouseReleased", spot);
@@ -426,6 +438,7 @@ class CdpElement implements DriverElement {
   private async mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", { x, y }: { x: number; y: number }): Promise<void> {
     const button = type === "mouseMoved" ? {} : { button: "left", clickCount: 1 };
     await this.page.send("Input.dispatchMouseEvent", { type, x, y, ...button });
+    this.page.mouseIsOver = x >= 0;
   }
 
   /** `source` is one of the functions below; what was approved goes in as an argument, never as code. */
@@ -548,6 +561,8 @@ const IS_VISIBLE = `function () {
   return box.width > 0 && box.height > 0;
 }`;
 
+const ROW = "li, tr, article, fieldset, [role=row], [role=listitem]";
+
 /**
  * A field that is called like one of its form's properties hides that property, also from us. So a
  * form is asked through `Element.prototype` and never directly.
@@ -566,15 +581,31 @@ export const SURROUNDINGS = `function () {
       sendsTo = written;
     }
   }
-  const row = "li, tr, article, fieldset, [role=row], [role=listitem]";
-  const around = this.parentElement && Element.prototype.closest.call(this.parentElement, row);
+  const around = this.parentElement && Element.prototype.closest.call(this.parentElement, ${JSON.stringify(ROW)});
   const near = around ? String(around.innerText || "").replace(/\\s+/g, " ").trim() : "";
   return { sendsTo: sendsTo.slice(0, ${MAX_ATTRIBUTE}), near: near.slice(0, ${MAX_NEAR}) };
 }`;
 
+/** The words of a row a person is shown: those that begin within the length of `near`. */
+function shownOf(row: readonly string[]): string[] {
+  let length = 0;
+  return row.filter((word) => {
+    const begins = length;
+    length += word.length + 1;
+    return begins < MAX_NEAR;
+  });
+}
+
+function hasInOrder(row: readonly string[], words: readonly string[]): boolean {
+  let found = 0;
+  for (const word of row) if (word === words[found]) found += 1;
+  return found === words.length;
+}
+
 /**
  * Where to press, and in the same moment `look`: all of the element itself that goes into its id, and the
- * address of the page. The row around it is left out. What a list or a text field holds is left out too.
+ * address of the page. What a list or a text field holds is left out. `row` is the words of the row around it,
+ * taken from each text by itself: `innerText` writes two buttons without a space between them as one word.
  */
 const WHERE_TO_CLICK = `function () {
   if (!this.isConnected || this.disabled) return null;
@@ -591,7 +622,16 @@ const WHERE_TO_CLICK = `function () {
   const names = ["role", "type", "aria-label", "value", "alt", "placeholder", "name"];
   const own = names.map((name) => (this.getAttribute(name) || "").slice(0, ${MAX_ATTRIBUTE}));
   const { sendsTo } = (${SURROUNDINGS}).call(this);
-  return { x, y, look: JSON.stringify([location.href, this.localName, text, own, sendsTo]) };
+  const around = this.parentElement && Element.prototype.closest.call(this.parentElement, ${JSON.stringify(ROW)});
+  const row = [];
+  const texts = around ? document.createTreeWalker(around, NodeFilter.SHOW_TEXT) : null;
+  for (let left = ${MAX_ROW}; texts && left > 0 && texts.nextNode(); ) {
+    const { data, parentElement } = texts.currentNode;
+    if (!data.trim() || !parentElement.checkVisibility({ visibilityProperty: true })) continue;
+    row.push(...data.slice(0, left).trim().split(/\\s+/));
+    left -= data.length;
+  }
+  return { x, y, look: JSON.stringify([location.href, this.localName, text, own, sendsTo]), row };
 }`;
 
 /** The value is set past whatever the page put in the way, and then the page is told of it. */

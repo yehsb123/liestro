@@ -29,8 +29,8 @@ const inTab = (method: string, params: object) => ({ sessionId: "S1", method, pa
 const shown = (loaderId: string, url: string) => inTab("Page.frameNavigated", { frame: { id: "F", loaderId, url } });
 const read = (loaderId: string) => inTab("Page.lifecycleEvent", { frameId: "F", loaderId, name: "DOMContentLoaded" });
 
-/** Where a button is, and what it says there. */
-const at = (x: number, look = "Order 2") => ({ x, y: x, look });
+/** Where a button is, what it says there, and the words of its row. */
+const at = (x: number, look = "Order 2", row: string[] = []) => ({ x, y: x, look, row });
 
 const DEFAULTS: Answers = {
   "Target.setAutoAttach": (_params, say) => (say(attached(1)), {}),
@@ -175,6 +175,49 @@ describe("the protocol of Chromium", () => {
     const [element] = await page.$$("button");
     await expect(element!.click({ timeout: 2_000, again: async () => element })).rejects.toMatchObject({ name: "ElementChangedError" });
     expect(asked.filter((a) => a.method === "Input.dispatchMouseEvent").map((a) => a.params.type)).toEqual(["mouseMoved"]);
+  });
+
+  it("does not press when words of the row are gone once the mouse is over it, and does when there are more", async () => {
+    const long = Array.from({ length: 100 }, (_, i) => `word${i}`);
+    const cases: [string[], string[], string][] = [
+      [["Order", "2", "Delete"], ["Order", "2", "Delete"], "pressed"],
+      [["Order", "2", "Delete"], ["New", "Order", "2", "Edit", "Delete", "now"], "pressed"],
+      [["Order", "2", "Delete"], ["Order", "5", "Delete"], "changed"],
+      [["Order", "2", "Delete"], ["Order", "Delete"], "changed"],
+      [["Order", "2", "Delete"], ["2", "Order", "Delete"], "changed"],
+      [["Order", "2", "Delete"], [], "changed"],
+      [[], ["Edit"], "pressed"],
+      // more comes in at the front, and the end of a long row is not what was shown
+      [long, ["Edit", ...long], "pressed"],
+      [long, long.slice(0, 60), "pressed"],
+      [long, ["other", ...long.slice(1)], "changed"],
+    ];
+    await Promise.all(cases.map(async ([before, after, expected]) => {
+      const spots = [at(5, "Delete", before)];
+      const { page, methods } = await open({ "Runtime.callFunctionOn": () => ({ result: { value: spots.shift() ?? at(5, "Delete", after) } }) });
+      const [element] = await page.$$("button");
+      const outcome = await element!.click({ timeout: 2_000, again: async () => element }).then(() => "pressed", (error: Error) => (error.name === "ElementChangedError" ? "changed" : error.name));
+      expect(outcome, `${before.slice(0, 3)} > ${after.slice(0, 5)}`).toBe(expected);
+      expect(methods().filter((m) => m === "Input.dispatchMouseEvent")).toHaveLength(expected === "pressed" ? 3 : 1);
+    }));
+  });
+
+  it("takes the mouse it left on the page away before it says that an element changed", async () => {
+    const { page, asked } = await open({ "Runtime.callFunctionOn": () => ({ result: { value: at(5) } }) });
+    const [element] = await page.$$("button");
+    await element!.click({ timeout: 2_000, again: async () => element });
+    const before = asked.length;
+    const mouse = () => asked.slice(before).filter((a) => a.method === "Input.dispatchMouseEvent").map(({ params }) => [params.type, Number(params.x) < 0]);
+    // the row under the mouse shows more, and is found once the mouse is gone
+    const again = vi.fn(async () => (mouse().length ? element : undefined));
+    await element!.click({ timeout: 2_000, again });
+    expect(again).toHaveBeenCalledTimes(2);
+    expect(mouse()).toEqual([["mouseMoved", true], ["mouseMoved", false], ["mousePressed", false], ["mouseReleased", false]]);
+
+    const never = vi.fn(async () => undefined);
+    await expect(element!.click({ timeout: 2_000, again: never })).rejects.toMatchObject({ name: "ElementChangedError" });
+    expect(never).toHaveBeenCalledTimes(2);
+    expect(mouse().slice(4)).toEqual([["mouseMoved", true]]);
   });
 
   it("looks for the element once and before the mouse comes, and follows it when it moves because of that", async () => {
