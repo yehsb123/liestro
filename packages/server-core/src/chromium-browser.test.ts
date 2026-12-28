@@ -106,6 +106,32 @@ describe("the Chromium plugin", () => {
     expect(page.done).toEqual([]);
   });
 
+  it("touches nothing when the element or its row changed while the others were read", async () => {
+    for (const change of ["words", "row"] as const) {
+      const { browser, reading } = setup();
+      const { page, perform } = browser();
+      await perform(OPEN);
+      page.rows = ["사과", "배"];
+      const { elements } = await reading(perform);
+      const wanted = change === "words" ? elements[1]! : elements.find((e) => e.near === "배")!;
+      let words = "보내기";
+      let row = "배";
+      const list = page.$$;
+      page.$$ = async (selector) => {
+        const found = await list(selector);
+        if (selector.startsWith("button")) {
+          found[0] = { ...found[0]!, innerText: async () => words };
+          found[2] = { ...found[2]!, surroundings: async () => ({ sendsTo: "", near: row }) };
+        }
+        // the fields are read after the buttons
+        if (selector.startsWith("input:not")) [words, row] = ["모두 삭제", "포도"];
+        return found;
+      };
+      expect(await perform({ kind: "browser.click", element: wanted.id }), change).toEqual({ status: "element_changed" });
+      expect(page.done).toEqual([]);
+    }
+  });
+
   it("presses nothing when the element became another one while it could not be pressed", async () => {
     const { browser, reading } = setup();
     const { page, perform } = browser();

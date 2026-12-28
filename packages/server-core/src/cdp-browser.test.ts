@@ -29,6 +29,9 @@ const inTab = (method: string, params: object) => ({ sessionId: "S1", method, pa
 const shown = (loaderId: string, url: string) => inTab("Page.frameNavigated", { frame: { id: "F", loaderId, url } });
 const read = (loaderId: string) => inTab("Page.lifecycleEvent", { frameId: "F", loaderId, name: "DOMContentLoaded" });
 
+/** Where a button is, and what it says there. */
+const at = (x: number, look = "Order 2") => ({ x, y: x, look });
+
 const DEFAULTS: Answers = {
   "Target.setAutoAttach": (_params, say) => (say(attached(1)), {}),
   "Page.getFrameTree": () => ({ frameTree: { frame: { id: "F", loaderId: "L0", url: "about:blank" } } }),
@@ -137,7 +140,7 @@ describe("the protocol of Chromium", () => {
   it("presses an element only while it lies on top", async () => {
     let looks = 0;
     // it is covered at first, and moves once when the mouse comes
-    const points = [null, { x: 5, y: 5 }, { x: 9, y: 9 }, { x: 9, y: 9 }, { x: 9, y: 9 }];
+    const points = [null, at(5), at(9), at(9), at(9)];
     const { page, asked } = await open({ "Runtime.callFunctionOn": () => ({ result: { value: points[looks++] ?? null } }) });
     const [element] = await page.$$("button");
     await element!.click({ timeout: 2_000, again: async () => element });
@@ -155,15 +158,42 @@ describe("the protocol of Chromium", () => {
     for (const isElsewhere of [false, true]) {
       let looks = 0;
       const { page, methods } = await open({
-        "Runtime.callFunctionOn": ({ arguments: args }) => ({ result: { value: args[0]?.objectId ? false : looks++ ? { x: 5, y: 5 } : null } }),
+        "Runtime.callFunctionOn": ({ arguments: args }) => ({ result: { value: args[0]?.objectId ? false : looks++ ? at(5) : null } }),
       });
       const [element] = await page.$$("button");
       const [other] = await page.$$("button");
       const again = vi.fn(async () => (isElsewhere ? other : undefined));
       await expect(element!.click({ timeout: 2_000, again })).rejects.toMatchObject({ name: "ElementChangedError" });
       expect(again).toHaveBeenCalledTimes(1);
-      expect(methods().filter((m) => m === "Input.dispatchMouseEvent")).toHaveLength(1); // the mouse came, and did not press
+      expect(methods()).not.toContain("Input.dispatchMouseEvent");
     }
+  });
+
+  it("does not press what says something else once the mouse is over it", async () => {
+    const points = [at(5), at(5, "Order 5")];
+    const { page, asked } = await open({ "Runtime.callFunctionOn": () => ({ result: { value: points.shift() ?? at(5, "Order 5") } }) });
+    const [element] = await page.$$("button");
+    await expect(element!.click({ timeout: 2_000, again: async () => element })).rejects.toMatchObject({ name: "ElementChangedError" });
+    expect(asked.filter((a) => a.method === "Input.dispatchMouseEvent").map((a) => a.params.type)).toEqual(["mouseMoved"]);
+  });
+
+  it("looks for the element once and before the mouse comes, and follows it when it moves because of that", async () => {
+    const points = [at(5), at(9), at(9), at(9)];
+    const { page, asked } = await open({ "Runtime.callFunctionOn": () => ({ result: { value: points.shift() ?? null } }) });
+    const [element] = await page.$$("button");
+    const mouse = () => asked.filter((a) => a.method === "Input.dispatchMouseEvent").map(({ params }) => [params.type, params.x]);
+    const again = vi.fn(async () => (expect(mouse()).toEqual([]), element));
+    await element!.click({ timeout: 2_000, again });
+    expect(again).toHaveBeenCalledTimes(1);
+    expect(mouse()).toEqual([["mouseMoved", 5], ["mouseMoved", 9], ["mousePressed", 9], ["mouseReleased", 9]]);
+  });
+
+  it("does not press when the time ran out while it looked", async () => {
+    const { page, methods } = await open({ "Runtime.callFunctionOn": () => ({ result: { value: at(5) } }) });
+    const [element] = await page.$$("button");
+    const again = async () => (await new Promise((done) => setTimeout(done, 60)), element);
+    await expect(element!.click({ timeout: 20, again })).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(methods().filter((m) => m === "Input.dispatchMouseEvent").length).toBeLessThan(2);
   });
 
   it("types what it is given as a value, and never repeats it", async () => {

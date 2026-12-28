@@ -37,8 +37,9 @@ export interface DriverElement {
    */
   surroundings(): Promise<{ sendsTo: string; near: string }>;
   /**
-   * `again` looks for the element that was approved once more. A driver that has to wait asks it right
-   * before it presses, and rejects with an `ElementChangedError` when the answer is not this element.
+   * `again` looks for the element that was approved once more. A driver asks it when the element can be
+   * pressed and before the mouse goes there, and rejects with an `ElementChangedError` when the answer is
+   * not this element, or when the element itself changed after that.
    */
   click(options: { timeout: number; again: () => Promise<DriverElement | undefined> }): Promise<void>;
   fill(text: string, options: { timeout: number }): Promise<void>;
@@ -156,8 +157,15 @@ export class ChromiumPlugin implements BrowserPlugin {
     return { url, title: (await this.page.title()).slice(0, MAX_LABEL), text: text.slice(0, MAX_PAGE_TEXT), elements };
   }
 
+  /** Reading all the elements takes a while, so the one that was found is read once more at the end. */
   private async find(id: string, kind?: Kind): Promise<DriverElement | undefined> {
-    return (await this.elements()).found.find(({ info }) => info.id === id && (!kind || info.kind === kind))?.element;
+    const match = (await this.elements()).found.find(({ info }) => info.id === id && (!kind || info.kind === kind));
+    if (!match) return undefined;
+    const { near: row, nth, of, kind: found } = match.info;
+    const { look, near } = await describe(match.element, found);
+    // its place among those that look the same is not worked out again
+    const now: ElementLook = { ...look, ...(row !== undefined ? { near } : {}), ...(nth !== undefined ? { nth, of } : {}) };
+    return elementId(this.page.url(), now) === id ? match.element : undefined;
   }
 
   /** `url` is the address the ids were made with: the page may have moved on since. */

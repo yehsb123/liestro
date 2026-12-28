@@ -145,6 +145,70 @@ describe.skipIf(!existsSync(CHROMIUM))("a real Chromium in a worker", () => {
     }
   });
 
+  /** The plugin acts on pages of the web only, so `html` stands in for one. `meanwhile` is told of each look at the fields. */
+  const shopWith = async (page: DriverPage, html: string, meanwhile = async (_look: number): Promise<void> => {}) => {
+    await page.goto(`data:text/html,${encodeURIComponent(html)}`, { timeout: 15_000, waitUntil: "domcontentloaded" });
+    let looks = 0;
+    const shop: DriverPage = {
+      url: () => "https://shop.example.com/", title: () => page.title(), goto: async () => undefined,
+      $$: async (selector) => {
+        if (selector.startsWith("input:not")) await meanwhile((looks += 1));
+        return page.$$(selector);
+      },
+    };
+    const outputs: string[] = [];
+    const plugin = new ChromiumPlugin("s", shop, new Map(), async (text) => `out-${outputs.push(text)}`);
+    const perform = (action: ServerAction) => plugin.perform({ sessionId: "s", taskId: "t", action });
+    await perform({ kind: "browser.read" });
+    return { perform, elements: (JSON.parse(outputs[0]!) as PageReading).elements };
+  };
+
+  it("presses a button in a row that shows more while the mouse is over it", async () => {
+    const { page, close } = await launch(`it-${randomUUID()}`);
+    try {
+      const remove = `<button onclick="document.title = 'deleted ' + this.parentElement.dataset.name">Delete</button>`;
+      const edit = `<span class="more">2 days ago <button>Edit</button></span>`;
+      const style = "<style>.more { display: none } li:hover .more { display: inline }</style>";
+      // in the second list the button moves aside to make room
+      for (const inRow of [`${remove} ${edit}`, `${edit} ${remove}`]) {
+        const rows = ["Apple", "Pear"].map((name) => `<li data-name="${name}">${name} ${inRow}</li>`).join("");
+        // away from where the mouse was left by the list before
+        const { perform, elements } = await shopWith(page, `<title>list</title>${style}<ul style="margin-top:${inRow.startsWith("<b") ? 40 : 300}px">${rows}</ul>`);
+        const pear = elements.find((e) => e.label === "Delete" && e.near?.startsWith("Pear"));
+        expect(elements.map((e) => e.label)).toEqual(["Delete", "Delete"]);
+        expect(await perform({ kind: "browser.click", element: pear!.id }), inRow).toEqual({ status: "done" });
+        expect(await page.title()).toBe("deleted Pear");
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  it("does not press a button that changed while the page was looked through, or when the mouse came", async () => {
+    const { page, close } = await launch(`it-${randomUUID()}`);
+    try {
+      const button = (more = "") => `<button ${more} onclick="document.title = 'pressed ' + this.parentElement.innerText">Order 2</button>`;
+      const cases = [
+        ["its words", `<p>${button()}</p>`, "document.querySelector('button').textContent = 'Order 5'"],
+        // the elements stay the same ones, as in a list that fills its rows anew
+        ["its row", `<ul><li><b>Apple</b> ${button()}</li><li><b>Pear</b> ${button()}</li></ul>`, "document.querySelectorAll('b')[1].textContent = 'Fig'"],
+        ["the mouse", `<p>${button(`onmouseenter="this.textContent = 'Order 5'"`)}</p>`, ""],
+      ] as const;
+      for (const [what, html, change] of cases) {
+        // typing into the field is the test's way to change the page. The third look is the one right before the press.
+        const field = `<input name="change" oninput="${change}">`;
+        const { perform, elements } = await shopWith(page, `<title>shop</title>${html}${field}`, async (look) => {
+          if (change && look === 3) await (await page.$$("input"))[0]!.fill("x", { timeout: 5_000 });
+        });
+        const wanted = elements.filter((e) => e.label === "Order 2").at(-1)!;
+        expect(await perform({ kind: "browser.click", element: wanted.id }), what).toEqual({ status: "element_changed" });
+        expect(await page.title(), what).toBe("shop");
+      }
+    } finally {
+      await close();
+    }
+  });
+
   it("presses a button that was covered for a while, and not when it says something else by then", async () => {
     const { page, close } = await launch(`it-${randomUUID()}`);
     try {

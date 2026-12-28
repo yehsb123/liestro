@@ -7,11 +7,14 @@ const CALL_MS = 20_000;
 /** What the page says after a click is waited for this long, before it is asked whether it is loading. */
 const SETTLE_MS = 1_000;
 const RETRY_MS = 100;
+/** How long an element that was found again may be followed while it moves, before it is looked for once more. */
+const FOLLOW_MS = 1_000;
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_MATCHES = 2_000;
 const MAX_TEXT = 200_000;
 const MAX_ATTRIBUTE = 2_000;
 const MAX_NEAR = 200;
+const MAX_OWN_TEXT = 200;
 /** The world our own functions run in: they see the page's elements, and the page cannot change them. */
 const WORLD = "liestro";
 /** What the program in the worker says when Chromium could not lock its own processes in. */
@@ -50,7 +53,7 @@ const Properties = z.object({
   result: z.array(z.object({ name: z.string(), value: z.object({ objectId: z.string().optional() }).optional() })),
 });
 const Surroundings = z.object({ sendsTo: z.string(), near: z.string() });
-const Point = z.object({ x: z.number(), y: z.number() }).nullable();
+const Spot = z.object({ x: z.number(), y: z.number(), look: z.string() }).nullable();
 
 /** Named as Playwright names it, because `ChromiumPlugin` tells it apart by that. */
 class TimeoutError extends Error {
@@ -373,21 +376,32 @@ class CdpElement implements DriverElement {
   /**
    * Press the element with the mouse, in its middle, and only while it is what lies there on top. That
    * is asked again once the mouse is over it, because a page may react to that by moving something.
-   * So is whether it is still the approved one, because it may have taken a while to come to the top.
+   *
+   * Whether it is still the approved one is asked before the mouse comes: a row that shows more under the
+   * mouse would be taken for another one. From then on what the element itself says must stay the same,
+   * and that is read together with where it is, right before the press.
    */
   async click({ timeout, again }: Parameters<DriverElement["click"]>[0]): Promise<void> {
     const deadline = Date.now() + timeout;
+    let approved: { look: string; until: number } | undefined;
     for (;;) {
-      const point = Point.parse(await this.call(WHERE_TO_CLICK));
-      if (point) {
-        await this.mouse("mouseMoved", point);
-        if (!(await this.isSame(await again()))) throw new ElementChangedError("the element changed before it was pressed");
-        const still = Point.parse(await this.call(WHERE_TO_CLICK));
-        if (still?.x === point.x && still.y === point.y) {
-          await this.mouse("mousePressed", point);
-          await this.mouse("mouseReleased", point);
+      const spot = await this.whereToClick();
+      if (spot) {
+        if (!approved || Date.now() > approved.until) {
+          if (!(await this.isSame(await again()))) throw new ElementChangedError("the element changed before it was pressed");
+          // read before it was looked for, so a change during that shows below
+          approved = { look: spot.look, until: Date.now() + FOLLOW_MS };
+        }
+        await this.mouse("mouseMoved", spot);
+        const still = await this.whereToClick();
+        if (still && still.look !== approved.look) throw new ElementChangedError("the element changed before it was pressed");
+        if (still?.x === spot.x && still.y === spot.y && Date.now() <= deadline) {
+          await this.mouse("mousePressed", spot);
+          await this.mouse("mouseReleased", spot);
           return this.page.settle(deadline);
         }
+      } else {
+        approved = undefined; // it may be another one when it comes back
       }
       if (Date.now() > deadline) throw new TimeoutError("the element could not be clicked");
       await pause(RETRY_MS);
@@ -398,6 +412,10 @@ class CdpElement implements DriverElement {
     if ((await this.call(FILL, [text], timeout)) !== true) throw new Error("the field cannot be filled in");
   }
 
+  private async whereToClick(): Promise<z.infer<typeof Spot>> {
+    return Spot.parse(await this.call(WHERE_TO_CLICK));
+  }
+
   /** The same words may be on another element by now, so it is not enough that there is one. */
   private async isSame(other: DriverElement | undefined): Promise<boolean> {
     if (other === this) return true;
@@ -405,9 +423,9 @@ class CdpElement implements DriverElement {
     return z.boolean().parse(await this.callWith(IS_SAME, [{ objectId: other.objectId }]));
   }
 
-  private async mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", point: { x: number; y: number }): Promise<void> {
+  private async mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", { x, y }: { x: number; y: number }): Promise<void> {
     const button = type === "mouseMoved" ? {} : { button: "left", clickCount: 1 };
-    await this.page.send("Input.dispatchMouseEvent", { type, ...point, ...button });
+    await this.page.send("Input.dispatchMouseEvent", { type, x, y, ...button });
   }
 
   /** `source` is one of the functions below; what was approved goes in as an argument, never as code. */
@@ -554,6 +572,10 @@ export const SURROUNDINGS = `function () {
   return { sendsTo: sendsTo.slice(0, ${MAX_ATTRIBUTE}), near: near.slice(0, ${MAX_NEAR}) };
 }`;
 
+/**
+ * Where to press, and in the same moment `look`: all of the element itself that goes into its id, and the
+ * address of the page. The row around it is left out. What a list or a text field holds is left out too.
+ */
 const WHERE_TO_CLICK = `function () {
   if (!this.isConnected || this.disabled) return null;
   this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
@@ -563,7 +585,13 @@ const WHERE_TO_CLICK = `function () {
   const x = box.left + box.width / 2;
   const y = box.top + box.height / 2;
   const top = document.elementFromPoint(x, y);
-  return top && this.contains(top) ? { x, y } : null;
+  if (!top || !this.contains(top)) return null;
+  const holds = this.localName === "select" || this.localName === "textarea";
+  const text = holds ? "" : String(this.innerText || "").trim().slice(0, ${MAX_OWN_TEXT});
+  const names = ["role", "type", "aria-label", "value", "alt", "placeholder", "name"];
+  const own = names.map((name) => (this.getAttribute(name) || "").slice(0, ${MAX_ATTRIBUTE}));
+  const { sendsTo } = (${SURROUNDINGS}).call(this);
+  return { x, y, look: JSON.stringify([location.href, this.localName, text, own, sendsTo]) };
 }`;
 
 /** The value is set past whatever the page put in the way, and then the page is told of it. */
