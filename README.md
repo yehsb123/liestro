@@ -10,6 +10,16 @@ Liestro는 사용자마다 격리된 개인 서버를 두고, 그 안에서 AI �
 
 [English](README.en.md) | [5분 체험](QUICKSTART.md) | [상세 설명](docs/PARTICLE_AI.md) | [Docker 설치](docs/DOCKER.md) | [진행 상황](docs/STATUS.md)
 
+## 폰 화면
+
+에이전트가 코드를 실행하거나 버튼을 누르기 전에 폰에 승인 요청이 올라옵니다. 승인을 눌러야 시작합니다.
+
+| 코드 실행 승인 | 링크 누르기 승인 |
+|---|---|
+| <img src="docs/assets/phone-approve-run.png" width="320" alt="main.mjs 실행을 승인하거나 거절하는 폰 화면. 코딩 카드에 실행 승인 대기라고 표시됨"> | <img src="docs/assets/phone-approve-click.png" width="320" alt="Learn more 링크를 누르기 전 링크 이름, 열리는 주소, 페이지를 보여 주는 폰 화면"> |
+
+개발 중인 화면이며, 2026년 12월 28일 PC 크롬에서 폰 크기로 찍었습니다. 모델은 정해진 답을 주는 시험용을 썼습니다.
+
 ## 실행
 
 API 키와 설정 파일 없이 실행됩니다. 키가 없으면 정해진 답을 내는 모의 모델이 동작합니다.
