@@ -9,6 +9,7 @@
  * runtime, the restore, this page's own senses, the settings, and each surface the rail shows.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canReshape } from "@particle/permission-engine";
 import type { ApprovalRequest, AttentionState, AutonomyLevel, MatterEvent, UIAction, UIBlueprint } from "@particle/contracts";
 import { createRuntimeCore, replay, type IngestResult, type RuntimeCore } from "@particle/runtime-core";
 import { Render, RendererProvider, text as displayText } from "./Renderer";
@@ -63,8 +64,11 @@ export function Workspace() {
   const [learned, setLearned] = useState<Learned | null>(null);
   const [restored, setRestored] = useState(false);
   const reconcileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** A local morph was still held when the server took the screen. */
+  const owedCatchUp = useRef(false);
   const importedPrefs = useRef<{ preferences?: { key: string; weight: number }[]; patterns?: { key: string; count: number; firstSeen: string; lastSeen: string; suggested: boolean }[] } | null>(null);
   const [events, setEvents] = useState<MatterEvent[]>([]);
+  const levels = useRef(new Map<string, AutonomyLevel>());
   const [morphs, setMorphs] = useState<MorphStep[]>([]);
   const [held, setHeld] = useState<HeldMorph | null>(null);
   const heldRef = useRef<typeof held>(null);
@@ -93,15 +97,34 @@ export function Workspace() {
     setLog((l) => [{ id: `${Date.now()}-${Math.random()}`, text: displayText(text), kind }, ...l].slice(0, 40));
   }, []);
 
+  const { mode, connected, client, otherSessions, toggleMode } = useRuntimeConnection({
+    core,
+    pushLog,
+    addApprovals,
+    setApprovals,
+    setBlueprint,
+    setCanUndo,
+    setCanRedo,
+    setAutonomy,
+    setPresence,
+    setDebug,
+    setPatternSugs,
+    setLearned,
+  });
+
   const applyResult = useCallback(
     (res: IngestResult) => {
+      // the strip mirrors the local undo stack, so it is kept even while the server has the screen
+      if (res.morph.applied) {
+        setMorphs((m) => [...m, { id: res.morph.patch?.patchId ?? `m${m.length + 1}`, intent: res.decision?.uiPlan?.intent ?? "morph", at: new Date().toLocaleTimeString() }]);
+      }
+      // The local loop can finish after the person switched to the server. Its core keeps what it
+      // decided and the screen reads it back on return; drawing it now would cover the server's body.
+      if (client.current) return;
       setBlueprint(res.blueprint);
       setPresence(res.presence as Presence);
       setCanUndo(core.current.canUndo(SESSION));
       setCanRedo(core.current.canRedo(SESSION));
-      if (res.morph.applied) {
-        setMorphs((m) => [...m, { id: res.morph.patch?.patchId ?? `m${m.length + 1}`, intent: res.decision?.uiPlan?.intent ?? "morph", at: new Date().toLocaleTimeString() }]);
-      }
       addApprovals(res.pendingApprovals);
       if (res.patternSuggestions.length) {
         setPatternSugs((p) => mergeSuggestions(p, res.patternSuggestions));
@@ -156,35 +179,27 @@ export function Workspace() {
         })(),
       }));
     },
-    [addApprovals],
+    [addApprovals, client],
   );
-
-  const { mode, connected, client, otherSessions, toggleMode } = useRuntimeConnection({
-    core,
-    pushLog,
-    addApprovals,
-    setApprovals,
-    setBlueprint,
-    setCanUndo,
-    setPresence,
-    setDebug,
-    setPatternSugs,
-    setLearned,
-  });
 
   const ingest = useCallback(
     async (event: MatterEvent) => {
       await waitForRestore();
       const quiet = event.severity === "debug"; // behavior sensing — shape only, no log spam
       if (!quiet) pushLog(`${event.type} · ${event.severity}`, "event");
-      setPresence("evaluating");
+      if (!client.current) setPresence("evaluating");
       setEvents((e) => {
         const next = [...e, event];
         try { localStorage.setItem(EVENTS_KEY, JSON.stringify(next.slice(-500))); } catch {} // bounded log
         return next;
       });
+      levels.current.set(event.id, core.current.getAutonomyLevel()); // a level is not an event, and replay needs it
       const res = await core.current.ingest(event, attention);
       applyResult(res);
+      if (client.current) {
+        if (res.deliberated && !res.morph.applied && res.morph.guardReasonCodes.length) owedCatchUp.current = true;
+        return;
+      }
       if (!res.deliberated) { if (!quiet) pushLog(`no morph — ${event.type} not significant`, "note"); }
       else if (res.morph.applied) pushLog(`UI morphed → ${res.morph.patch?.patchId ?? "patch"} (${res.capabilityRuns.length} capabilities ran)`, "morph");
       else pushLog(`morph blocked — ${res.morph.guardReasonCodes.join(", ") || "no change"}`, "blocked");
@@ -206,13 +221,45 @@ export function Workspace() {
       }
       if (res.presence === "acting") setTimeout(() => setPresence("observing"), 600);
     },
-    [attention, applyResult, pushLog],
+    [attention, applyResult, pushLog, client],
   );
 
   const ingestRef = useRef(ingest);
   ingestRef.current = ingest;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+
+  // A hold belongs to the runtime that made it. Leaving the local one takes its timer and its
+  // notice along; coming back tries the held morph again, since nothing else would.
+  useEffect(() => {
+    if (mode === "connected") {
+      if (reconcileTimer.current || heldRef.current) owedCatchUp.current = true;
+      if (reconcileTimer.current) clearTimeout(reconcileTimer.current);
+      reconcileTimer.current = null;
+      setHeld(null);
+      setPresence((p) => (p === "evaluating" ? "observing" : p)); // the local verdict will not be drawn
+    } else if (owedCatchUp.current) {
+      owedCatchUp.current = false;
+      setHeld(null);
+      reconcileTimer.current = setTimeout(() => {
+        reconcileTimer.current = null;
+        void ingestRef.current({ id: `reconcile${Date.now()}`, sessionId: SESSION, timestamp: nowIso(), source: "system", type: "runtime.reconcile", severity: "debug", payload: { reason: "back_to_local" } });
+      }, 400);
+    }
+  }, [mode]);
+
+  // The server protects the panel somebody is typing in and cannot see the cursor. It is told again
+  // when a socket comes up, because a tab that closed while typing never said that it stopped.
+  const focusReports = useRef(Promise.resolve());
+  useEffect(() => {
+    const c = client.current;
+    if (mode !== "connected" || !connected || !c) return;
+    const { typing, focusedComponentId } = attention;
+    focusReports.current = focusReports.current // one after the other, or an old one could arrive last
+      .then(() => c.emit({ id: `f${++counter.current}-${Date.now()}`, sessionId: SESSION, timestamp: nowIso(), source: "user", type: "user.focus_changed", severity: "debug", payload: { componentId: focusedComponentId, typing } }))
+      .then(() => undefined, (err) => pushLog(`focus not reported — ${whyNot(err)}`, "blocked"));
+    if (!typing) setHeld((h) => (h?.codes.includes("protects_focus") ? null : h)); // the server tries that one again
+  }, [mode, connected, attention, client, pushLog]);
 
   const emitSim = (spec: SimSpec) => {
     if (mode === "connected" && client.current) {
@@ -225,10 +272,12 @@ export function Workspace() {
         .emit({ id: `u${++counter.current}-${Date.now()}`, sessionId: SESSION, timestamp: nowIso(), source: "user", type: "user.action", severity: "debug", payload: { key: spec.key } })
         .catch(() => null)
         .then((r) => {
+          if (client.current !== c) return null; // answered to a body that has gone back to local
           if (r?.learned) setLearned(r.learned);
           return c.emitSim(spec.key);
         })
         .then((resp) => {
+        if (client.current !== c) return;
         if (resp?.pendingApprovals) addApprovals(resp.pendingApprovals);
         if (resp?.deliberated && resp.morph && !resp.morph.applied && resp.morph.guardReasonCodes.length) {
           setHeld({ codes: resp.morph.guardReasonCodes, at: Date.now(), retryMs: resp.retryAfterMs });
@@ -240,6 +289,7 @@ export function Workspace() {
         if (resp?.learned) setLearned(resp.learned);
       })
         .catch((err) => {
+          if (client.current !== c) return;
           pushLog(`event not sent — ${whyNot(err)}`, "blocked");
           setPresence("observing");
         });
@@ -377,25 +427,35 @@ export function Workspace() {
   const replayVerify = useCallback(async () => {
     if (events.length === 0) return setReplayResult("none");
     // event-sourced clock + the preferences that were in force when this session was restored
-    const { core: fresh } = await replay(events, undefined, { memory: importedPrefs.current });
+    const { core: fresh } = await replay(events, undefined, { memory: importedPrefs.current, autonomyLevel: (e) => levels.current.get(e.id) });
     const same = JSON.stringify(fresh.getBlueprint(SESSION).root) === JSON.stringify(core.current.getBlueprint(SESSION).root);
     setReplayResult(same ? "identical" : "differs");
     pushLog(same ? "replay ✓ deterministic" : "replay differs (undo/approval not events)", same ? "morph" : "note");
   }, [events, pushLog]);
 
   const onAutonomyChange = (n: AutonomyLevel) => {
+    const before = autonomy;
     setAutonomy(n);
-    core.current.setAutonomyLevel(n);
-    if (mode === "connected" && client.current) {
-      void client.current.setAutonomy(n).catch((err) => pushLog(`autonomy not taken by the runtime — ${whyNot(err)}`, "blocked"));
+    // each runtime has a level of its own, and the one in charge is the one being told
+    const c = client.current;
+    if (mode === "connected" && c) {
+      void c.setAutonomy(n).catch((err) => {
+        pushLog(`autonomy not taken by the runtime — ${whyNot(err)}`, "blocked");
+        if (client.current === c) setAutonomy(before);
+      });
+    } else {
+      core.current.setAutonomyLevel(n);
+      if (!canReshape(before) && canReshape(n) && !reconcileTimer.current) {
+        reconcileTimer.current = setTimeout(() => {
+          reconcileTimer.current = null;
+          void ingestRef.current({ id: `reconcile${Date.now()}`, sessionId: SESSION, timestamp: nowIso(), source: "system", type: "runtime.reconcile", severity: "debug", payload: { reason: "autonomy_raised" } });
+        }, 400);
+      }
     }
     pushLog(`autonomy level → L${n}${mode === "connected" ? " (server)" : ""}`, "note");
   };
 
-  // Tear down the WebSocket if the component unmounts while connected (no leaked socket/state).
   useEffect(() => () => {
-    client.current?.disconnect();
-    client.current = null;
     if (reconcileTimer.current) {
       clearTimeout(reconcileTimer.current); // never ingest into an unmounted body
       reconcileTimer.current = null;

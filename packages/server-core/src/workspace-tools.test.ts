@@ -144,6 +144,17 @@ describe("a Space", () => {
 
       await done("delete", { kind: "space.delete", name: "menu" });
       expect((await open(link)).status).toBe(404);
+
+      await done("back", { kind: "space.create", name: "menu", source: "site" }, "second");
+      await done("public", { kind: "space.publish", name: "menu" });
+      await send(owner, { type: "session.pause" });
+      expect((await open(link)).status).toBe(200);
+      const last = spacePath(space, linkKey, { now: now() });
+      expect((await open(last)).status).toBe(200);
+      // whether its owner stops it or their access is withdrawn, the session ends up stopped
+      await send(owner, { type: "session.stop" });
+      expect((await open(link)).status).toBe(404);
+      expect((await open(last)).status).toBe(404);
     } finally {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));

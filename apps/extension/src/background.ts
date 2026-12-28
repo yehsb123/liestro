@@ -23,7 +23,7 @@ import {
   networkSeverity,
   matterEvent,
   isSelfHost,
-  isSensableUrl,
+  isObservablePage,
   isTransientError,
   NetworkShaper,
   consentLayers,
@@ -142,10 +142,8 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
 chrome.webNavigation.onCommitted.addListener((d) => {
   void (async () => {
     await ready;
-    if (!consent.tabs || d.frameId !== 0 || !isSensableUrl(d.url)) return; // never our own pages / chrome://
-    const host = hostOf(d.url);
-    if (isSelfHost(host)) return;
-    void send(matterEvent(SESSION, "user", "user.opened_file", "debug", { path: `site:${host}` }));
+    if (!consent.tabs || d.frameId !== 0 || !isObservablePage(d.url, runtimeUrl)) return;
+    void send(matterEvent(SESSION, "user", "user.opened_file", "debug", { path: `site:${hostOf(d.url)}` }));
   })();
 });
 
@@ -191,10 +189,13 @@ chrome.webRequest.onErrorOccurred.addListener((d) => {
 }, FILTER);
 
 // ── L0 relay: content scripts report interaction shape ──
-chrome.runtime.onMessage.addListener((msg: { kind?: string; payload?: Record<string, unknown> }) => {
+chrome.runtime.onMessage.addListener((msg: { kind?: string; payload?: Record<string, unknown> }, sender) => {
   void (async () => {
     await ready;
     if (!msg?.kind) return;
+    // The browser says which page a message came from; the message itself is not asked. The
+    // content script runs on every page it matches, our own body and local files included.
+    if (!isObservablePage(sender.url, runtimeUrl)) return;
     // each relayed kind is gated by the layer it belongs to: the page layer is its own consent,
     // not a wider reading of the interaction one, because it is the one that reads the page
     if (!(msg.kind === "page" ? consent.page : consent.interactions)) return;

@@ -299,6 +299,19 @@ describe("cleaning up", () => {
     expect((await w.task("once-more"))?.status).toBe("succeeded");
   });
 
+  it("ends the task of a worker whose record cannot be read, and gives what it held to nobody", async () => {
+    const w = await world();
+    await abandoned(w);
+    w.ledgerWaits(10_000);
+    Object.assign(w.containers, { unreadable: async () => ["w1"], remove: async () => Promise.reject(new Error("the record cannot be read")) });
+    // a failure would keep the server from starting, for as long as the file is there
+    expect(await w.reconcile()).toMatchObject({ unknown: ["s/t"], failures: [] });
+    expect(await w.reconcile()).toMatchObject({ unknown: [], failures: [] });
+    await w.submit("by-owner", WRITE, w.owner);
+    await w.run(new Working(w, async () => ({ ok: true })), "by-owner");
+    expect((await w.task("by-owner"))?.failure).toContain("resource_busy");
+  });
+
   it("ends a task as unknown when its result could not be saved", async () => {
     const w = await world();
     await w.submit("t");

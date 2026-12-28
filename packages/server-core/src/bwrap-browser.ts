@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lchown, realpath, rm } from "node:fs/promises";
+import { lchown, open, realpath, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -116,6 +116,10 @@ export class BwrapBrowserWorkers implements BrowserWorkers {
       throw new SandboxUnavailable(`there is no Chromium at ${chromium}`);
     });
     if (!bin.startsWith("/usr/")) throw new SandboxUnavailable(`${bin} is not in /usr, which is all a worker sees`);
+    // Debian's /usr/bin/chromium runs here and not in a worker, where the settings it reads are not there
+    if (await isScript(bin)) {
+      throw new SandboxUnavailable(`${bin} is a script; give the program it starts, on Debian /usr/lib/chromium/chromium`);
+    }
     const { stdout } = await promisify(execFile)(chromium, ["--version"], { timeout: 15_000 }).catch(() => {
       throw new SandboxUnavailable(`${chromium} could not be started`);
     });
@@ -195,6 +199,16 @@ export class BwrapBrowserWorkers implements BrowserWorkers {
       await remove().catch(() => undefined);
       throw error;
     }
+  }
+}
+
+async function isScript(path: string): Promise<boolean> {
+  const file = await open(path);
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(2), 0, 2, 0);
+    return buffer.toString("latin1", 0, bytesRead) === "#!";
+  } finally {
+    await file.close();
   }
 }
 

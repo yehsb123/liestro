@@ -93,5 +93,20 @@ export class DecisionEngine {
   }
 }
 
+/**
+ * Take out of a plan whatever this runtime cannot do. The schema says a capability id is a name;
+ * only the registry says whether it names anything, and the engine is told rather than knowing it.
+ */
+export function withoutUnregistered(
+  decision: RuntimeDecision,
+  isRegistered: (capabilityId: string) => boolean,
+): { decision: RuntimeDecision; unregistered: string[] } {
+  const planned = decision.capabilityPlan.capabilities;
+  const unregistered = [...new Set(planned.map((c) => c.capabilityId).filter((id) => !isRegistered(id)))];
+  if (unregistered.length === 0) return { decision, unregistered };
+  const capabilities = planned.filter((c) => isRegistered(c.capabilityId));
+  return { decision: { ...decision, capabilityPlan: { capabilities } }, unregistered };
+}
+
 export { deterministicDecision };
 export type { DecisionContext };

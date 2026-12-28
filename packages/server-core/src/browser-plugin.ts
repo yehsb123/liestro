@@ -50,7 +50,7 @@ export const BrowserPluginResult = z.discriminatedUnion("status", [
   z.object({ status: z.literal("done"), outputRef: Identifier.optional() }).strict(),
   /** the element is no longer the one that was read, so nothing was pressed or typed */
   z.object({ status: z.literal("element_changed") }).strict(),
-  z.object({ status: z.literal("failed"), reason: z.enum(["timeout", "blocked", "crashed", "unsupported"]) }).strict(),
+  z.object({ status: z.literal("failed"), reason: z.enum(["timeout", "blocked", "unreachable", "crashed", "unsupported"]) }).strict(),
 ]);
 export type BrowserPluginResult = z.infer<typeof BrowserPluginResult>;
 
@@ -269,9 +269,13 @@ function outcomeOf(raw: unknown): TaskOutcome {
       return { ok: false, message: "the element changed after it was read, so nothing was done" };
     case "failed": {
       const { reason } = result.data;
-      const message = `the browser could not finish: ${reason}`;
-      // `blocked` and `unsupported` stop before anything happens; the other two may not
-      return reason === "timeout" || reason === "crashed" ? { ok: false, message, unknown: true } : { ok: false, message };
+      const message =
+        reason === "unreachable"
+          ? "the page could not be reached: its host is not on the session's list, or does not answer"
+          : `the browser could not finish: ${reason}`;
+      // `blocked` and `unsupported` stop before anything happens. A page that cannot be reached may be
+      // where another one, which was, led on to.
+      return reason === "blocked" || reason === "unsupported" ? { ok: false, message } : { ok: false, message, unknown: true };
     }
   }
 }

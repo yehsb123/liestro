@@ -180,6 +180,34 @@ describe("a schedule", () => {
     expect((await files.list())[0]?.nextRunAt).toBe("2026-12-24T00:45:00.000Z");
   });
 
+  it("stays deleted when its owner deletes it while it is being run", async () => {
+    const { store, clock, setNow } = await setup();
+    const files = new JsonFiles<Schedule>(join(dir, "schedules"), Schedule);
+    const input = { when: { type: "every", minutes: 10 }, action: READ, reasonSummary: "Look." };
+    const made = await createSchedule({ store, schedules: files }, "s", input, { now: clock(), actor: owner });
+    if (!made.ok) throw new Error(made.code);
+    setNow("2026-12-24T01:00:00.000Z");
+    const deleting = async (sessionId: string, id: string) => {
+      expect(await files.delete(made.schedule.id)).toBe(true);
+      return agentFor(sessionId, id);
+    };
+    await runDueSchedules({ store, schedules: files, agentFor: deleting, clock, submitted: () => undefined, say: () => undefined });
+    expect(await files.list()).toEqual([]);
+  });
+
+  it("is not written back by a change that began before it was deleted", async () => {
+    const { store, clock } = await setup();
+    const files = new JsonFiles<Schedule>(join(dir, "schedules"), Schedule);
+    const input = { when: { type: "every", minutes: 10 }, action: READ, reasonSummary: "Look." };
+    for (let round = 0; round < 20; round += 1) {
+      const made = await createSchedule({ store, schedules: files }, "s", input, { now: clock(), actor: owner });
+      if (!made.ok) throw new Error(made.code);
+      const { id } = made.schedule;
+      await Promise.all([files.put(id, made.schedule, { onlyIfThere: true }), files.delete(id)]);
+      expect(await files.list()).toEqual([]);
+    }
+  });
+
   it("ends with its session", async () => {
     const { store, send, tasks, clock, setNow } = await setup();
     const files = new JsonFiles<Schedule>(join(dir, "schedules"), Schedule);

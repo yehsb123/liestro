@@ -1,6 +1,6 @@
 # ADR 0018: Browsers that outlive a task, and the WebRTC end of a desktop
 
-- Status: Accepted, not yet run (see `docs/STATUS.md`)
+- Status: Accepted. A browser was run, a desktop peer was not (see `docs/STATUS.md`)
 - Date: 2026-12-25
 - Changes: ADR 0017, where every browser task got a new Chromium
 

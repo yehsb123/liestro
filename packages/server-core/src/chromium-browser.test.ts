@@ -71,6 +71,12 @@ describe("the Chromium plugin", () => {
     expect(next.page.done).toEqual(["click button"]);
   });
 
+  it("says that a page could not be reached, and not that the browser broke", async () => {
+    const { page, perform } = setup().browser();
+    page.goto = async () => Promise.reject(Object.assign(new Error("no way"), { name: "UnreachableError" }));
+    expect(await perform(OPEN)).toEqual({ status: "failed", reason: "unreachable" });
+  });
+
   it("touches nothing when the element is not the one that was approved", async () => {
     const { browser, reading } = setup();
     const { page, perform } = browser();

@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   bwrapArgs,
@@ -11,6 +15,7 @@ import {
   type SystemPath,
   type WorkerObservation,
 } from "./index";
+import { createWorld } from "./integration/world";
 
 // What can be checked without starting anything. Real workers are in `integration/bwrap.itest.ts`.
 
@@ -167,6 +172,32 @@ describe("a waiting worker", () => {
     worker.status.Uid = "0\t0\t0\t0";
     worker.uidMap = "10001 0 1";
     expect(workerFaults(worker, spec, system, 0)).toEqual(["user"]);
+  });
+});
+
+describe("the records of workers", () => {
+  it("are listed without those that cannot be read, which are named and stay as they are", async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), "bwrap-records-"));
+    try {
+      const { sandboxes } = createWorld({ stateDir, installationId: "test" });
+      expect([await sandboxes.list(), await sandboxes.unreadable()]).toEqual([[], []]);
+      const folder = join(stateDir, "workers");
+      await mkdir(folder);
+      const id = () => `b-${randomUUID()}`;
+      const [good, foreign, empty, cut] = [id(), id(), id(), id()];
+      const record = (workerId: string, installationId: string) =>
+        JSON.stringify({ workerId, installationId, createdAt: 1, bootId: "x", pidNamespace: "x", processes: [] });
+      const files = { [good]: record(good, "test"), [foreign]: record(foreign, "other"), [empty]: "", [cut]: record(cut, "test").slice(0, 60) };
+      for (const [name, text] of Object.entries(files)) await writeFile(join(folder, `${name}.json`), text);
+
+      expect(await sandboxes.list()).toEqual([{ workerId: good, createdAt: 1 }]);
+      expect((await sandboxes.unreadable()).sort()).toEqual([empty, cut].sort());
+      // nobody can say that such a worker is gone, so whatever it holds stays held
+      await expect(sandboxes.remove(empty)).rejects.toThrow(/cannot be read/);
+      expect(await readFile(join(folder, `${empty}.json`), "utf8")).toBe("");
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
   });
 });
 

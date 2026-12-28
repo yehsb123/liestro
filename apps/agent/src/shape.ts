@@ -112,9 +112,11 @@ export function healthWarning(runtimeUrl: string, reachable: boolean): string | 
  */
 export function createSendQueue(
   post: (payload: unknown) => Promise<void>,
-  options: { maxPending?: number; onError?: (err: unknown) => void } = {},
+  options: { maxPending?: number; onError?: (err: unknown) => void; onRecover?: () => void } = {},
 ) {
   const maxPending = options.maxPending ?? 500;
+  /** The last thing sent did not arrive, so the next one that does finds the far end back. */
+  let failing = false;
   let chain: Promise<void> = Promise.resolve();
   let pending = 0;
   let dropped = 0;
@@ -129,7 +131,16 @@ export function createSendQueue(
       chain = chain.then(async () => {
         try {
           await post(payload);
+          if (failing) {
+            failing = false;
+            try {
+              options.onRecover?.();
+            } catch {
+              // the event itself did arrive; a handler that throws must not count it as lost
+            }
+          }
         } catch (err) {
+          failing = true;
           // A file save that did not arrive is gone whether the queue refused it or the send
           // failed on the way; the count is what this agent lost, not how it lost it. The send
           // behind this carries a five second timeout, so a runtime busy with a model call was
