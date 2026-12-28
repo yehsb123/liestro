@@ -266,7 +266,7 @@ function seenLines(seen) {
   if (seen === null) return [el("p", { className: "risky", textContent: "어떤 요소인지 확인하지 못했습니다. 브라우저가 읽은 기록에 없습니다. 무엇인지 모르면 거절하세요." })];
   const quoted = (text) => "“" + text + "”";
   const name = seen.text || seen.label;
-  const lines = ["대상: " + ELEMENT[seen.kind] + " " + (name ? quoted(name) : "(글자 없음)") + (seen.type === "password" ? " · 비밀번호 칸" : "")];
+  const lines = ["대상: " + ELEMENT[seen.kind] + " " + (name ? quoted(name) : "(글자 없음)") + ((seen.type || "").toLowerCase() === "password" ? " · 비밀번호 칸" : "")];
   if (seen.text) lines.push("페이지가 따로 붙인 이름: " + quoted(seen.label));
   if (seen.near) lines.push("같은 줄의 글: " + quoted(seen.near));
   if (seen.of) lines.push("구별되지 않는 요소 " + seen.of + "개 중 " + seen.nth + "번째");

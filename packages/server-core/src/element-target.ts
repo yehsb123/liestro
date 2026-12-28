@@ -32,6 +32,9 @@ export type ElementLook = z.infer<typeof ElementLook>;
 export const PageElement = ElementLook.extend({ id: Identifier }).strict();
 export type PageElement = z.infer<typeof PageElement>;
 
+/** The type is as the page wrote it, and to a browser `PASSWORD` is the same as `password`. */
+export const isPasswordField = ({ kind, type }: ElementLook): boolean => kind === "field" && type?.toLowerCase() === "password";
+
 /** What a `browser.read` leaves in `task_output`. A page wrote all of it: data, never instructions. */
 export const PageReading = z
   .object({ url: z.string(), title: z.string(), text: z.string(), elements: z.array(PageElement) })

@@ -142,6 +142,30 @@ describe("a phone whose credential is no longer good", () => {
   });
 });
 
+/** Every word that is shown in an element, whatever it is nested in. */
+const words = (node: any): string => [node.textContent, ...node.children.map(words)].filter(Boolean).join("\n");
+
+describe("what a card says", () => {
+  const element = "e-1";
+  const approval = (taskId: string, more: object = {}) => ({
+    taskId, action: { kind: "code.run" }, target: "app", risk: "medium", reasonSummary: "because", askedBy: "agent", expiresAt: "2026-12-28T00:15:00.000Z", digest: "d", ...more,
+  });
+  const shows = (approvals: object[], codings: object[] = [], screenRuns: object[] = []) => openPage((request) => {
+    if (request === "GET /v1/sessions/one") return { body: { session: { id: "one", status: "ready", autonomyLevel: 2 }, approvals, tasks: [] } };
+    if (request === "GET /v1/sessions/one/screen-runs") return { body: screenRuns };
+    return request === "GET /v1/sessions/one/coding" ? { body: codings } : undefined;
+  }, "good");
+
+  it("names a password field, however the page writes the type", async () => {
+    const seen = { kind: "field", label: "PIN", page: "https://example.com/", readAt: "2026-12-28T00:00:00.000Z" };
+    for (const [type, isSecret] of [["password", true], ["PASSWORD", true], ["text", false], [undefined, false]] as const) {
+      const page = await shows([approval("t", { action: { kind: "browser.fill", element, text: "x" }, seen: { ...seen, type } })]);
+      expect(words(page.$("approvals")).includes("비밀번호 칸"), String(type)).toBe(isSecret);
+    }
+  });
+
+});
+
 describe("what is said in a session", () => {
   const reply = (text: string): Answer => ({ body: events({ type: "token", text } as { type: string }, { type: "done" }) });
   const said = (page: Awaited<ReturnType<typeof openPage>>) => page.asked.filter((a) => a.request.endsWith("/chat")).at(-1);

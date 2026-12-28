@@ -275,6 +275,15 @@ describe("a judgement", () => {
     }
   });
 
+  it("never fills in a password, however the page writes the type", () => {
+    for (const type of ["password", "PASSWORD", "Password"]) {
+      const page: PageReading = { ...PAGE, elements: [{ id: "e-pin", kind: "field", label: "PIN", type }] };
+      const fill = { ...CLICK, action: { kind: "browser.fill", element: "e-pin", text: "1234" } };
+      expect(readJudgement(fill, page), type).toBeUndefined();
+      expect(readJudgement({ ...CLICK, action: { kind: "browser.click", element: "e-pin" } }, page), type).toBeDefined();
+    }
+  });
+
   it("without a model never says that a goal is met", async () => {
     expect(readJudgement(await new MockJudge().judge(), PAGE)?.verdict).toBe("stuck");
   });
