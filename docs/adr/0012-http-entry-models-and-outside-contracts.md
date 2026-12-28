@@ -19,7 +19,8 @@
 - **A schedule asks every time.** Its task comes from the agent `scheduler`, not from the person who
   set it up, so a risky one waits for a new approval at each run.
 - **Spaces are static.** They are packed in a worker, served from an origin of their own and run no
-  script. `code.run` checks syntax and runs nothing. The first rule in `CLAUDE.md` forbids more.
+  script. `code.run` checked syntax and ran nothing until
+  [ADR 0024](0024-running-model-code-in-an-isolated-worker.md) let it run code in an isolated worker.
 - **Calls to services are a fixed list.** A connector action names an operation and typed fields,
   never an address or a header. Each one needs an approval, reading included.
 - **The outside is a contract where nothing could be installed.** `BrowserLauncher`,
