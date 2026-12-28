@@ -164,6 +164,30 @@ describe("what a card says", () => {
     }
   });
 
+  it("does not say that code runs while a person has not agreed to it", async () => {
+    const run = { id: "r1", goal: "Add.", folder: "app", round: 2, files: [], broken: [], unchecked: [], canContinue: false, canCancel: true, executed: false };
+    const title = async (status: string, ...waiting: string[]) =>
+      (await shows(waiting.map((id) => approval(id)), [{ ...run, status }])).$("codings").children[0].children[0].textContent;
+    expect(await title("running", "code-r1-2-run")).toBe("실행 승인 대기 · Add.");
+    expect(await title("running")).toBe("코드 실행 중 · Add.");
+    expect(await title("checking", "code-r1-2-check")).toBe("문법 검사 승인 대기 · Add.");
+    expect(await title("checking")).toBe("문법 검사 중 · Add.");
+    expect(await title("writing", "code-r1-2-w2")).toBe("파일 저장 승인 대기 · Add.");
+    expect(await title("writing")).toBe("파일 저장 중 · Add.");
+    // what waits belongs to another run, or to another round
+    expect(await title("running", "code-r2-2-run", "code-r1-1-run", "code-r1-20-run", "t")).toBe("코드 실행 중 · Add.");
+  });
+
+  it("does not say that a page is acted on while a person has not agreed to it", async () => {
+    const run = { id: "r1", goal: "Order.", step: 2, moves: [], canContinue: false, canCancel: true };
+    const title = async (status: string, ...waiting: string[]) =>
+      (await shows(waiting.map((id) => approval(id)), [], [{ ...run, status }])).$("screenRuns").children[0].children[0].textContent;
+    expect(await title("acting", "screen-r1-2-act")).toBe("페이지 조작 승인 대기 · Order.");
+    expect(await title("acting")).toBe("페이지 조작 중 · Order.");
+    expect(await title("reading", "screen-r1-2-read")).toBe("페이지 읽기 승인 대기 · Order.");
+    expect(await title("reading")).toBe("페이지 읽는 중 · Order.");
+    expect(await title("acting", "screen-r2-2-act", "screen-r1-1-act", "code-r1-2-run")).toBe("페이지 조작 중 · Order.");
+  });
 });
 
 describe("what is said in a session", () => {
