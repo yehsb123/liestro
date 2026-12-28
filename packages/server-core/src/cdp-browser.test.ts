@@ -13,6 +13,7 @@ import {
   chromiumLaunch,
   workerSpec,
   type DriverTab,
+  type LetThrough,
 } from "./index";
 
 // what is said to Chromium and what is made of its answers; no Chromium is started
@@ -36,7 +37,7 @@ const DEFAULTS: Answers = {
   "Runtime.getProperties": () => ({ result: [{ name: "0", value: { objectId: "e0" } }, { name: "length", value: { type: "number" } }] }),
 };
 
-async function open(answers: Answers = {}, letThrough?: (host: string) => boolean) {
+async function open(answers: Answers = {}, letThrough?: LetThrough) {
   const [input, output] = [new PassThrough(), new PassThrough()];
   const asked: Asked[] = [];
   const say = (message: object) => void output.write(`${JSON.stringify(message)}\0`);
@@ -107,15 +108,30 @@ describe("the protocol of Chromium", () => {
   });
 
   it("says that nothing was sent only while the proxy never let the browser through to that host", async () => {
-    const failing: Answers = { "Page.navigate": () => ({ frameId: "F", errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" }) };
-    const go = async (letThrough?: (host: string) => boolean) => {
-      const { page } = await open(failing, letThrough);
+    const asked = inTab("Network.requestWillBeSent", { requestId: "L1", loaderId: "L1", type: "Document" });
+    const go = async (has?: (host: string) => boolean, told: object[] = [asked], more = 0) => {
+      let times = 3;
+      const failing: Answers = {
+        "Page.navigate": (_params, tell) => {
+          for (const event of told) tell(event);
+          times += more;
+          return { frameId: "F", loaderId: "L1", errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+        },
+      };
+      const { page } = await open(failing, has && { has, times: () => times });
       return page.goto("https://Shop.example.com/a", { timeout: 30, waitUntil: "domcontentloaded" }).catch((error: Error) => error);
     };
     expect(await go(() => false)).toMatchObject({ name: "UnreachableError", nothingSent: true });
     // it was asked, and may have led on to the one that could not be reached
     expect(await go((host) => host === "shop.example.com")).toMatchObject({ name: "UnreachableError", nothingSent: false });
     expect(await go()).toMatchObject({ name: "UnreachableError", nothingSent: false });
+    // a redirect out of the cache, which the proxy never hears of
+    const redirected = inTab("Network.requestWillBeSent", { requestId: "L1", loaderId: "L1", type: "Document", redirectResponse: { status: 301, fromDiskCache: true } });
+    expect(await go(() => false, [asked, redirected])).toMatchObject({ nothingSent: false });
+    expect(await go(() => false, [redirected])).toMatchObject({ nothingSent: false });
+    // the proxy let it through to some host in the meantime, or Chromium did not say what it asked for
+    expect(await go(() => false, [asked], 1)).toMatchObject({ nothingSent: false });
+    expect(await go(() => false, [])).toMatchObject({ nothingSent: false });
   });
 
   it("presses an element only while it lies on top", async () => {

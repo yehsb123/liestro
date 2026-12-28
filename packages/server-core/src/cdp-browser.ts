@@ -38,6 +38,7 @@ const FrameTree = z.object({ frameTree: z.object({ frame: Frame }) });
 const OfFrame = z.object({ frameId: z.string() });
 const Lifecycle = z.object({ frameId: z.string(), loaderId: z.string(), name: z.string() });
 const Moved = z.object({ frameId: z.string(), url: z.string() });
+const Requested = z.object({ requestId: z.string(), loaderId: z.string(), redirectResponse: z.unknown().optional() });
 const Dialog = z.object({ type: z.string() });
 const Navigated = z.object({ loaderId: z.string().optional(), errorText: z.string().optional() });
 const World = z.object({ executionContextId: z.number().int() });
@@ -62,7 +63,7 @@ class UnreachableError extends Error {
 
   constructor(
     message: string,
-    /** The browser never got through to the host it was sent to, so no site was asked for anything. */
+    /** It is certain that no site was asked for anything. */
     readonly nothingSent: boolean,
   ) {
     super(message);
@@ -192,8 +193,8 @@ export class CdpConnection {
   }
 }
 
-/** Whether the proxy ever let this browser through to a host. Without a proxy that can tell, it may have. */
-export type LetThrough = (host: string) => boolean;
+/** What the proxy let this browser through to: whether a host was ever among it, and how often it did so far. */
+export type LetThrough = { has(host: string): boolean; times(): number };
 
 /** One tab. `start` has to be awaited before anything else is asked of it. */
 class CdpPage implements DriverTab {
@@ -203,6 +204,8 @@ class CdpPage implements DriverTab {
   private loader = "";
   private loadedLoader = "";
   private loading = false;
+  /** the documents asked for since the last `goto` began; a redirect is told of once more under the same id */
+  private requested: { loaderId: string; isRedirect: boolean }[] = [];
   private readonly shown = new Set<string>();
   private readonly watchers = new Set<() => void>();
 
@@ -210,7 +213,7 @@ class CdpPage implements DriverTab {
     private readonly connection: CdpConnection,
     readonly sessionId: string,
     readonly targetId: string,
-    private readonly letThrough: LetThrough,
+    private readonly letThrough: LetThrough | undefined,
   ) {}
 
   send(method: string, params: object = {}, timeoutMs?: number): Promise<unknown> {
@@ -248,6 +251,10 @@ class CdpPage implements DriverTab {
       }
     } else if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading") {
       if (OfFrame.parse(params).frameId === this.frameId) this.loading = method === "Page.frameStartedLoading";
+    } else if (method === "Network.requestWillBeSent") {
+      const { requestId, loaderId, redirectResponse } = Requested.parse(params);
+      // the request for a document goes by the name of its loader, and those for what is in it do not
+      if (requestId === loaderId) this.requested.push({ loaderId, isRedirect: redirectResponse !== undefined });
     } else if (method === "Page.javascriptDialogOpening") {
       // nobody is there to answer, so the answer is no, except to "leave this page?"
       const accept = Dialog.parse(params).type === "beforeunload";
@@ -267,17 +274,30 @@ class CdpPage implements DriverTab {
 
   async goto(url: string, { timeout }: { timeout: number }): Promise<void> {
     const deadline = Date.now() + timeout;
+    const before = this.letThrough?.times();
+    this.requested = [];
     // what Chromium says went wrong may quote the address, which may hold something private
     const { loaderId, errorText } = Navigated.parse(await this.send("Page.navigate", { url }, timeout));
     if (errorText === "net::ERR_TUNNEL_CONNECTION_FAILED") {
-      // a host that was let through may have led on to another one, and that is not told apart here
-      throw new UnreachableError("the page could not be reached", !this.letThrough(new URL(url).hostname));
+      const isFirst = this.letThrough?.times() === before && this.wentNowhere(new URL(url).hostname, loaderId);
+      throw new UnreachableError("the page could not be reached", isFirst);
     }
     if (errorText) throw new Error("the page could not be opened");
     if (loaderId === undefined) return; // only the part after the # is another
     // a page may lead on to the next one before it is there itself
     const there = () => this.shown.has(loaderId) && this.loadedLoader === this.loader;
     if (!(await this.until(there, deadline))) throw new TimeoutError("the page took too long");
+  }
+
+  /**
+   * Whether a page that could not be reached was the first one asked for, at a host the proxy never let
+   * this browser through to. The proxy alone cannot tell: a redirect may come out of the cache an earlier
+   * browser left, and lead to a host whose connection is still open. Chromium tells of every request of a
+   * navigation, and of each redirect, before it says how it ended. When it told of none, nothing is certain.
+   */
+  private wentNowhere(host: string, loaderId: string | undefined): boolean {
+    const steps = this.requested.filter((asked) => asked.loaderId === loaderId);
+    return this.letThrough?.has(host) === false && steps.length === 1 && !steps[0]?.isRedirect;
   }
 
   async $$(selector: string): Promise<DriverElement[]> {
@@ -409,12 +429,13 @@ export class CdpBrowser implements DriverContext {
 
   private constructor(
     private readonly connection: CdpConnection,
-    private readonly letThrough: LetThrough,
+    private readonly letThrough: LetThrough | undefined,
   ) {
     connection.on((event) => this.hear(event));
   }
 
-  static async connect(connection: CdpConnection, letThrough: LetThrough = () => true): Promise<CdpBrowser> {
+  /** Without `letThrough` it is never certain that nothing was sent. */
+  static async connect(connection: CdpConnection, letThrough?: LetThrough): Promise<CdpBrowser> {
     const browser = new CdpBrowser(connection, letThrough);
     await connection.send("Browser.setDownloadBehavior", { behavior: "deny" });
     // the tabs that are there are announced before this is answered; one that comes later waits for us
