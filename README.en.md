@@ -6,8 +6,6 @@ What you can use today is **Particle AI**, the project Liestro grew out of. It n
 
 [한국어](README.md) | [5-minute quickstart](QUICKSTART.md) | [In detail](docs/PARTICLE_AI.en.md) | [Docker (Korean)](docs/DOCKER.md) | [Status](docs/STATUS.md)
 
-![The workspace after a server error, with logs and likely causes added beside the editor](docs/assets/workspace-after.png)
-
 ## Run it
 
 No API key or settings file is needed. Without a key, a deterministic mock model answers.

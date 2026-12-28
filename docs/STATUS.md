@@ -38,8 +38,9 @@ Known and not fixed:
 - After more than 25 seconds without a socket, the body may take up to 65 seconds to come back.
 - Session state grows without a limit, and the server container shares a network and a database superuser with
   the runtime.
-- An identity whose time of issue is later than the clock is refused, with no margin. A clock that is set back a
-  few milliseconds, as happens in Docker Desktop, can refuse one that was just issued. A test failed once so.
+- A clock that is set back a few milliseconds, as happens in Docker Desktop, refused a login that was just issued. A
+  test failed once so. A login may now be dated up to 5 seconds ahead of the clock. Approvals and isolation proofs
+  are still compared with no margin.
 
 ## Coding runs, and the place for a WebRTC library (2026-12-25): see ADR 0020
 

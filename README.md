@@ -6,16 +6,6 @@ Liestro는 사용자마다 격리된 개인 서버를 두고, 그 안에서 AI �
 
 [English](README.en.md) | [5분 체험](QUICKSTART.md) | [상세 설명](docs/PARTICLE_AI.md) | [Docker 설치](docs/DOCKER.md) | [진행 상황](docs/STATUS.md)
 
-## 화면
-
-평소 작업 화면입니다. 오른쪽 버튼으로 상황을 흉내 낼 수 있습니다.
-
-![파일 목록과 편집기가 있는 평소 작업 화면](docs/assets/workspace-before.png)
-
-`HTTP 500`을 누른 뒤의 화면입니다. 런타임이 오류 로그와 원인 후보를 편집기 옆에 엽니다. 편집하던 코드는 그대로 남습니다.
-
-![서버 오류를 감지해 오류 로그와 원인 후보가 추가된 화면](docs/assets/workspace-after.png)
-
 ## 실행
 
 API 키와 설정 파일 없이 실행됩니다. 키가 없으면 정해진 답을 내는 모의 모델이 동작합니다.

@@ -180,9 +180,18 @@ describe("a forged identity", () => {
     expect((await login(signed)).ok).toBe(true);
     expect(await login(signed, at(HOUR))).toEqual({ ok: false, code: "identity_expired" });
     expect(await login(signed, at(), ["user-owner"])).toEqual({ ok: false, code: "unauthenticated" });
-    expect(await login(signed, at(-1))).toEqual({ ok: false, code: "unauthenticated" });
+    expect(await login(signed, at(-60_000))).toEqual({ ok: false, code: "unauthenticated" });
     const endless = signIdentity(claims("user", "owner", { expiresAt: at(1_000 * HOUR) }), keys);
     expect(await login(endless)).toEqual({ ok: false, code: "unauthenticated" });
+  });
+
+  it("is not what a person has whose credential was issued just before the clock was set back", async () => {
+    const signed = signIdentity(claims("user", "owner"), keys);
+    expect(await login(signed, at(-4))).toMatchObject({ ok: true });
+    expect(await login(signed, at(-5_000))).toMatchObject({ ok: true });
+    expect(await login(signed, at(-5_001))).toEqual({ ok: false, code: "unauthenticated" });
+    // the margin does not reach a credential that was withdrawn
+    expect(await login(signed, at(-4), ["user-owner"])).toEqual({ ok: false, code: "unauthenticated" });
   });
 
   it("changes nothing and writes nothing when an actor was written by hand", async () => {
