@@ -162,6 +162,7 @@ export class DockerSandboxHost {
 
 /** One container for one task. It is removed when the task is over, however that went. */
 export class DockerSandboxExecutor implements TaskExecutor {
+  readonly cancelEndsWorker = true;
   private used = false;
 
   constructor(

@@ -109,6 +109,7 @@ class Working implements TaskExecutor {
   readonly handles = ["file.write"] as const;
   readonly isolation: IsolationProof;
   readonly cancelled: string[] = [];
+  readonly cancelEndsWorker?: boolean;
   grant: ExecutionGrant | undefined;
   private stop: (outcome: TaskOutcome) => void = () => undefined;
 
@@ -201,6 +202,20 @@ describe("a task that is running", () => {
     const executor = new Working(w, async () => void (await w.send(w.owner, { type: "task.cancel", taskId: "t" })));
     await w.run(executor, "t");
     expect(executor.cancelled).toEqual(["t"]);
+  });
+
+  it("lets go of what it held as soon as its worker is known to be gone, and not before", async () => {
+    const cancelled = async (more: Partial<Working>) => {
+      const w = await world();
+      await w.submit("t");
+      const work = async () => void (await w.send(w.owner, { type: "task.cancel", taskId: "t" }));
+      await w.run(Object.assign(new Working(w, work), more), "t");
+      return (await w.ledger.unsettled(0)).map((run) => run.taskId);
+    };
+    expect(await cancelled({ cancelEndsWorker: true })).toEqual([]);
+    expect(await cancelled({})).toEqual(["t"]); // a browser goes on after it was told to stop
+    const cancel = async () => Promise.reject(new Error("it is still there"));
+    expect(await cancelled({ cancelEndsWorker: true, cancel })).toEqual(["t"]);
   });
 
   it("is stopped and ends as unknown when the ledger cannot be reached any more", async () => {

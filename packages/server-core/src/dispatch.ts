@@ -132,10 +132,12 @@ export async function runTask(
     if (!started.ok) return started;
 
     const task = started.state.tasks.find((t) => t.id === taskId) as RunningTask;
-    const { outcome, grant } = await carryOut(executor, host, sessionId, task);
+    const { outcome, grant, workerGone } = await carryOut(executor, host, sessionId, task);
     const ended = await dispatch(store, sessionId, resultCommand(taskId, outcome), context());
-    // a lost one is left to the reconciler, which first makes sure that its container is gone
-    if (ended.ok && grant && !("lost" in outcome)) await host.authority?.settle(grant).catch(() => undefined);
+    // a lost one is left to the reconciler, which first makes sure that its container is gone, unless that is
+    // known already. One that was cancelled has its ending, so the engine takes no other for it.
+    const settled = "lost" in outcome ? workerGone && (ended.ok || ended.code === "wrong_task_status") : ended.ok;
+    if (settled && grant) await host.authority?.settle(grant).catch(() => undefined);
     return ended;
   } catch {
     return { ok: false, code: "check_failed" };
@@ -149,7 +151,7 @@ function resultCommand(taskId: string, outcome: TaskOutcome | LeaseLoss): Sessio
 }
 
 /** What came of it, and the grant it was done on if there was one. */
-type Carried = { outcome: TaskOutcome | LeaseLoss; grant?: ExecutionGrant };
+type Carried = { outcome: TaskOutcome | LeaseLoss; grant?: ExecutionGrant; workerGone?: boolean };
 
 async function carryOut(
   executor: TaskExecutor,
@@ -160,8 +162,8 @@ async function carryOut(
   if (!executor.handles.includes(task.action.kind)) {
     return { outcome: { ok: false, message: `no executor for ${task.action.kind}` } };
   }
-  const { outcome, grant } = await execute(executor, host, sessionId, task);
-  return { outcome: "lost" in outcome ? outcome : presentable(task, outcome), grant };
+  const { outcome, ...rest } = await execute(executor, host, sessionId, task);
+  return { outcome: "lost" in outcome ? outcome : presentable(task, outcome), ...rest };
 }
 
 /** An outcome that can be saved and shown. */
@@ -203,9 +205,9 @@ async function execute(
     lease.stop();
   }
   if ("lost" in outcome) {
-    await stopped(executor, task.id);
+    const workerGone = await stopped(executor, task.id);
     await authority.revoke(grant).catch(() => false);
-    return { outcome, grant };
+    return { outcome, grant, workerGone };
   }
 
   const stood = await authority.revoke(grant).catch(() => false);
@@ -216,14 +218,16 @@ async function execute(
   return { outcome, grant };
 }
 
-/** Ask an executor to stop, without waiting for one that does not. */
-async function stopped(executor: TaskExecutor, taskId: string): Promise<void> {
+/** Ask an executor to stop, without waiting for one that does not. Says whether its worker is known to be gone. */
+async function stopped(executor: TaskExecutor, taskId: string): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const enough = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, CANCEL_WAIT_MS);
+  const enough = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), CANCEL_WAIT_MS);
   });
-  await Promise.race([executor.cancel(taskId).catch(() => undefined), enough]);
+  const cancelled = executor.cancel(taskId).then(() => executor.cancelEndsWorker === true, () => false);
+  const workerGone = await Promise.race([cancelled, enough]);
   clearTimeout(timer);
+  return workerGone;
 }
 
 /** An executor that throws may have acted before it did. */

@@ -19,7 +19,8 @@
 - **A person approves every run,** at every autonomy level, because `code.run` stays an `external_effect`.
 - **A run whose outcome is unknown may be started again,** once it has ended. ADR 0008 keeps an agent from repeating
   such an action, and one cancelled run then closed its folder for the rest of the session. Code reaches nothing
-  but the session's own files, and each run is approved. (Added on 2026-12-28 by decision of the owner.)
+  but the session's own files, and each run is approved. A cancelled run lets go of its folder as soon as its
+  worker is known to be gone; otherwise the reconciler frees it later. (Added on 2026-12-28 by decision of the owner.)
 - **A coding run has a stage `running` after `checking`,** when the coder wrote one of those files. Exit code 0 is
   `done`. Anything else waits for the owner, who may have the coder asked again, within the same three rounds.
 

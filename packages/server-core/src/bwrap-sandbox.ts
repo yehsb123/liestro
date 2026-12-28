@@ -500,6 +500,7 @@ function follow(child: ChildProcess): {
 
 /** One worker for one task. It is ended when the task is over, however that went. */
 export class BwrapSandboxExecutor implements SandboxExecutor {
+  readonly cancelEndsWorker = true;
   private used = false;
 
   constructor(
