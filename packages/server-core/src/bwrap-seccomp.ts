@@ -2,10 +2,10 @@
  * The filter for system calls that a bubblewrap worker gets. Docker brings its own; bubblewrap has
  * none unless it is given one. This is a list of what is refused, so it is not as strict as
  * Docker's list of what is allowed. It covers what widens the way to the kernel: namespaces,
- * mounts, modules, keys, bpf, io_uring and looking into other processes.
+ * mounts, modules, keys, bpf, io_uring, vsock and looking into other processes.
  */
 
-type Arch = { audit: number; clone: number; clone3: number; unshare: number; chroot: number; x32: boolean; refused: readonly number[] };
+type Arch = { audit: number; socket: number; clone: number; clone3: number; unshare: number; chroot: number; x32: boolean; refused: readonly number[] };
 
 /** The same numbers on every architecture: io_uring, the new mount calls, pidfd_getfd, mount_setattr, quotactl_fd. */
 const REFUSED_EVERYWHERE = [425, 426, 427, 428, 429, 430, 431, 432, 433, 438, 442, 443];
@@ -13,6 +13,7 @@ const REFUSED_EVERYWHERE = [425, 426, 427, 428, 429, 430, 431, 432, 433, 438, 44
 const ARCHS: Partial<Record<string, Arch>> = {
   x64: {
     audit: 0xc000003e,
+    socket: 41,
     clone: 56,
     clone3: 435,
     unshare: 272,
@@ -31,6 +32,7 @@ const ARCHS: Partial<Record<string, Arch>> = {
   },
   arm64: {
     audit: 0xc00000b7,
+    socket: 198,
     clone: 220,
     clone3: 435,
     unshare: 97,
@@ -68,6 +70,8 @@ const NEW_NAMESPACE = 0x7e020000;
 /** A user, a pid and a network namespace: what Chromium locks the processes of a page into. */
 const CHROMIUM_NAMESPACES = 0x70000000;
 const X32_BIT = 0x40000000;
+/** Sockets to the machine that runs this one, or to its other guests. A network namespace does not cover them. */
+const AF_VSOCK = 40;
 
 /**
  * The filter as the kernel reads it, or undefined for an architecture there is none for.
@@ -95,6 +99,13 @@ export function seccompFilter(arch: string = process.arch, kind: "default" | "ch
   }
   // its flags are behind a pointer, where a filter cannot look; libc goes back to clone
   program.push([IF_EQUAL, 0, 1, target.clone3], [RETURN, 0, 0, ENOSYS]);
+  program.push(
+    [IF_EQUAL, 0, 4, target.socket],
+    [LOAD, 0, 0, FIRST_ARGUMENT_AT],
+    [IF_EQUAL, 0, 1, AF_VSOCK],
+    [RETURN, 0, 0, EPERM],
+    [RETURN, 0, 0, ALLOW],
+  );
   // both take their flags as the first argument
   for (const number of chromium ? [target.unshare, target.clone] : [target.clone]) {
     program.push(

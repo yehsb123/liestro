@@ -90,6 +90,17 @@ describe("the filter for system calls", () => {
   });
 
   it.each([
+    ["x64", 0xc000003e, 41],
+    ["arm64", 0xc00000b7, 198],
+  ])("refuses the sockets that no network namespace holds back on %s", (name, arch, socket) => {
+    for (const kind of ["default", "chromium"] as const) {
+      const answer = (family: number) => decide(seccompFilter(name, kind)!, { number: socket, arch, argument: family });
+      expect(answer(40)).toBe(EPERM); // AF_VSOCK, which leads to the machine that runs this one
+      for (const family of [1, 2, 10, 16]) expect(answer(family)).toBe(ALLOWED);
+    }
+  });
+
+  it.each([
     ["x64", 0xc000003e, { clone: 56, mount: 165, unshare: 272, chroot: 161, setns: 308, ptrace: 101 }],
     ["arm64", 0xc00000b7, { clone: 220, mount: 40, unshare: 97, chroot: 51, setns: 268, ptrace: 117 }],
   ])("opens for Chromium only what its own sandbox is made of on %s", (name, arch, n) => {
