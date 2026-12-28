@@ -230,16 +230,17 @@ describe("a task that is running", () => {
   });
 
   it("keeps what it held when its worker could not be removed", async () => {
-    const failed = async (cancel: () => Promise<void>) => {
+    const failed = async (cancel: () => Promise<void>, cancelEndsWorker?: boolean) => {
       const w = await world();
       await w.submit("t");
       const work = async () => Promise.reject(new Error("could not be removed"));
-      await w.run(Object.assign(new Working(w, work), { cancelEndsWorker: true, cancel }), "t");
+      await w.run(Object.assign(new Working(w, work), { cancelEndsWorker, cancel }), "t");
       expect(await w.task("t")).toMatchObject({ status: "failed", outcomeUnknown: true });
       return (await w.ledger.unsettled(0)).map((run) => run.taskId);
     };
-    expect(await failed(async () => Promise.reject(new Error("it is still there")))).toEqual(["t"]);
-    expect(await failed(async () => undefined)).toEqual([]); // gone at the second attempt
+    expect(await failed(async () => Promise.reject(new Error("it is still there")), true)).toEqual(["t"]);
+    expect(await failed(async () => undefined)).toEqual(["t"]); // its `cancel` promises nothing
+    expect(await failed(async () => undefined, true)).toEqual([]); // gone at the second attempt
   });
 
   it("is stopped and ends as unknown when the ledger cannot be reached any more", async () => {

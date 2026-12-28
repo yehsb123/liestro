@@ -133,6 +133,7 @@ type World = Awaited<ReturnType<typeof world>>;
 /** Stands for an isolated worker: it redeems its grant and only then does anything. */
 class IsolatedExecutor implements TaskExecutor {
   readonly handles = ["file.read", "file.write", "file.delete"] as const;
+  readonly cancelEndsWorker = true; // as with a real sandbox
   readonly did: ServerAction[] = [];
   readonly refusals: string[] = [];
   constructor(

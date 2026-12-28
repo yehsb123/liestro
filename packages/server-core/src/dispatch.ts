@@ -212,8 +212,8 @@ async function execute(
   }
 
   const { outcome, threw } = ended;
-  // a sandbox rejects as well when it could not remove its worker
-  const workerGone = threw && executor.cancelEndsWorker ? await stopped(executor, task.id) : true;
+  // an executor rejects as well when it could not end its worker
+  const workerGone = threw ? await stopped(executor, task.id) : true;
   const stood = await authority.revoke(grant).catch(() => false);
   if (outcome.ok && !stood) {
     const message = "the executor reported a result on a grant that it had not redeemed or that no longer stood";
