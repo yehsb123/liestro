@@ -134,10 +134,10 @@ export async function runTask(
     const task = started.state.tasks.find((t) => t.id === taskId) as RunningTask;
     const { outcome, grant, workerGone } = await carryOut(executor, host, sessionId, task);
     const ended = await dispatch(store, sessionId, resultCommand(taskId, outcome), context());
-    // a lost one is left to the reconciler, which first makes sure that its container is gone, unless that is
-    // known already. One that was cancelled has its ending, so the engine takes no other for it.
-    const settled = "lost" in outcome ? workerGone && (ended.ok || ended.code === "wrong_task_status") : ended.ok;
-    if (settled && grant) await host.authority?.settle(grant).catch(() => undefined);
+    // One that was cancelled has its ending, so the engine takes no other for it. A worker that may still be
+    // there is left to the reconciler, which first makes sure that it is gone.
+    const hasEnded = ended.ok || ended.code === "wrong_task_status";
+    if (grant && workerGone && hasEnded) await host.authority?.settle(grant).catch(() => undefined);
     return ended;
   } catch {
     return { ok: false, code: "check_failed" };
@@ -189,7 +189,7 @@ async function execute(
 ): Promise<Carried> {
   const { authority } = host;
   // only a mock gets here without an authority; `runTask` has already turned everything else away
-  if (!authority) return { outcome: await attempt(() => executor.execute(task)) };
+  if (!authority) return { outcome: (await attempt(() => executor.execute(task))).outcome };
 
   const issued = await authority.issue({ sessionId, taskId: task.id, isolation: executor.isolation });
   if (!issued.ok) {
@@ -198,24 +198,28 @@ async function execute(
   const { grant } = issued;
 
   const lease = keepLease(authority, grant);
-  let outcome: TaskOutcome | LeaseLoss;
+  let ended: Attempt | LeaseLoss;
   try {
-    outcome = await Promise.race([attempt(() => executor.execute(task, grant)), lease.lost]);
+    ended = await Promise.race([attempt(() => executor.execute(task, grant)), lease.lost]);
   } finally {
     lease.stop();
   }
-  if ("lost" in outcome) {
+  if ("lost" in ended) {
+    const outcome = ended;
     const workerGone = await stopped(executor, task.id);
     await authority.revoke(grant).catch(() => false);
     return { outcome, grant, workerGone };
   }
 
+  const { outcome, threw } = ended;
+  // a sandbox rejects as well when it could not remove its worker
+  const workerGone = threw && executor.cancelEndsWorker ? await stopped(executor, task.id) : true;
   const stood = await authority.revoke(grant).catch(() => false);
   if (outcome.ok && !stood) {
     const message = "the executor reported a result on a grant that it had not redeemed or that no longer stood";
-    return { outcome: { ok: false, message, unknown: true }, grant };
+    return { outcome: { ok: false, message, unknown: true }, grant, workerGone };
   }
-  return { outcome, grant };
+  return { outcome, grant, workerGone };
 }
 
 /** Ask an executor to stop, without waiting for one that does not. Says whether its worker is known to be gone. */
@@ -230,11 +234,13 @@ async function stopped(executor: TaskExecutor, taskId: string): Promise<boolean>
   return workerGone;
 }
 
+type Attempt = { outcome: TaskOutcome; threw: boolean };
+
 /** An executor that throws may have acted before it did. */
-async function attempt(run: () => Promise<TaskOutcome>): Promise<TaskOutcome> {
+async function attempt(run: () => Promise<TaskOutcome>): Promise<Attempt> {
   try {
-    return await run();
+    return { outcome: await run(), threw: false };
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err), unknown: true };
+    return { outcome: { ok: false, message: err instanceof Error ? err.message : String(err), unknown: true }, threw: true };
   }
 }
