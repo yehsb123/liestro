@@ -241,6 +241,30 @@ describe("a screen run", () => {
     expect(await saved.list()).toEqual([]);
   });
 
+  it("is not saved again when it is erased while it moves", async () => {
+    const { store, send, make, start, saved } = await setup();
+    const runs = make();
+    await start(runs);
+    await send(owner, { type: "session.stop" });
+    const load = store.load.bind(store);
+    vi.spyOn(store, "load").mockImplementationOnce(async (id) => {
+      await saved.deleteWhere(() => true); // the erasure gets there between the look at the run and its change
+      return load(id);
+    });
+    await runs.advance();
+    expect(await saved.list()).toEqual([]);
+  });
+
+  it("is forgotten with its session also when it had ended", async () => {
+    const { store, make, start, saved, context } = await setup();
+    const runs = make();
+    await runs.cancel("s", await start(runs), context);
+    expect(await saved.list()).toMatchObject([{ status: "stopped" }]);
+    await store.erase("s", "owner");
+    await runs.advance();
+    expect(await saved.list()).toEqual([]);
+  });
+
   it("takes no step past the last", () => {
     const run: ScreenRun = {
       id: "00000000-0000-4000-8000-000000000000", sessionId: "s", ownerId: "owner", goal: "x",

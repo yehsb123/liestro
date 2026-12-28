@@ -82,7 +82,8 @@ export const CodingRun = z
 export type CodingRun = z.infer<typeof CodingRun>;
 
 export interface CodingStore {
-  put(id: string, run: CodingRun): Promise<void>;
+  /** With `onlyIfThere` nothing is written when it was deleted, also while this is going on. */
+  put(id: string, run: CodingRun, options?: { onlyIfThere?: boolean }): Promise<void>;
   get(id: string): Promise<CodingRun | undefined>;
   list(): Promise<CodingRun[]>;
   delete(id: string): Promise<boolean>;
@@ -257,7 +258,7 @@ export class CodingRuns {
         ...request.data, id: randomUUID(), sessionId, ownerId: context.actor.id,
         status: "planning", round: 1, files: [], writes: [], broken: [], createdAt: context.now, updatedAt: context.now,
       };
-      return this.ask(run, context, coder);
+      return this.ask(run, context, coder, false);
     });
   }
 
@@ -271,7 +272,7 @@ export class CodingRuns {
       if (run.status !== "waiting") return this.refuse(sessionId, "wrong_task_status", context);
       const { reason, ...rest } = run;
       const round = reason === "broken_files" || reason === "failed_run" ? run.round + 1 : run.round;
-      return this.ask({ ...rest, round, status: "planning", updatedAt: context.now }, context, coder);
+      return this.ask({ ...rest, round, status: "planning", updatedAt: context.now }, context, coder, true);
     });
   }
 
@@ -389,9 +390,9 @@ export class CodingRuns {
   }
 
   /** Saves the run and has its coder asked. To be called while no other move is made. */
-  private async ask(run: CodingRun, context: CommandContext, coder: Coder): Promise<CodingResult> {
+  private async ask(run: CodingRun, context: CommandContext, coder: Coder, onlyIfThere: boolean): Promise<CodingResult> {
     if (this.closing.signal.aborted) return { ok: false, code: "sandbox_unavailable" };
-    await this.deps.runs.put(run.id, run);
+    await this.deps.runs.put(run.id, run, { onlyIfThere });
     this.deps.changed?.(run);
     const asking = this.write(run, context, coder)
       .catch(() => this.deps.say("a coding run could not be saved, trying again"))
@@ -428,7 +429,7 @@ export class CodingRuns {
 
   private async save({ reason: _before, ...run }: CodingRun, change: Partial<CodingRun>): Promise<CodingRun> {
     const next: CodingRun = { ...run, ...change, updatedAt: this.deps.clock() };
-    await this.deps.runs.put(next.id, next);
+    await this.deps.runs.put(next.id, next, { onlyIfThere: true }); // it may have been erased by now
     this.deps.changed?.(next);
     return next;
   }

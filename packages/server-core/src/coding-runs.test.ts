@@ -354,6 +354,21 @@ describe("a coding run", () => {
     }
   });
 
+  it("is not saved again when it is erased while it moves", async () => {
+    const { store, send, runs, make, start, reaches } = await setup();
+    const coding = make();
+    await start(coding, answers([SUM]));
+    await reaches(coding, "writing");
+    await send(owner, { type: "session.stop" });
+    const load = store.load.bind(store);
+    vi.spyOn(store, "load").mockImplementationOnce(async (id) => {
+      await runs.deleteWhere(() => true); // the erasure gets there between the look at the run and its change
+      return load(id);
+    });
+    await coding.advance();
+    expect(await runs.list()).toEqual([]);
+  });
+
   it("is forgotten when its session was erased", async () => {
     const { store, make, start, reaches, runs } = await setup();
     const coding = make();
