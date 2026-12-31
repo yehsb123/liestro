@@ -31,5 +31,5 @@
 - Cookies that last only as long as the browser are gone when it is ended. They are not copied out of the
   worker, because they are as good as a password.
 - Which browsers are kept is known to one process. Two servers must not share a state directory.
-- No desktop can be watched yet. That takes a worker with a screen (`DesktopWorkers`) and a WebRTC library,
-  which is a new dependency. Until then the server answers `sandbox_unavailable`.
+- No desktop could be watched with this alone. The worker with a screen and the WebRTC library came later, see
+  ADR 0019. A server that cannot start such a worker still answers `sandbox_unavailable`.

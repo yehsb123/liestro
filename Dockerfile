@@ -62,8 +62,10 @@ CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0"
 # It is root in its container so that each worker gets a user of its own; no worker is ever root.
 FROM runtime AS server
 USER root
+# the last four are what a desktop worker runs: it sees the /usr of this image and nothing else of it
 RUN apt-get update \
   && apt-get install -y --no-install-recommends bubblewrap ca-certificates curl \
+    xvfb openbox ffmpeg xdotool \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -m 700 /etc/liestro \
   && install -d -m 711 /var/lib/liestro

@@ -1,12 +1,13 @@
 # Liestro 의존성과 실행 프로파일
 
-버전은 2026년 12월 24일에 `package.json` 과 `pnpm-lock.yaml` 에서 확인했습니다.
+버전은 2026년 12월 24일에 `package.json` 과 `pnpm-lock.yaml` 에서 확인했습니다. Node.js와 werift는 12월 30일에
+고쳤습니다.
 
 ## 지금 쓰는 의존성
 
 | 이름 | 선언한 범위 | 잠긴 버전 | 쓰는 곳 |
 |---|---|---|---|
-| Node.js | `>=20.12` | 잠그지 않음 (CI는 22) | 전체 |
+| Node.js | `>=22` (werift가 요구) | 잠그지 않음 (CI는 22) | 전체 |
 | pnpm | `10.33.3` | `packageManager` 로 고정 | 설치 |
 | TypeScript | `^5.7.2` | 5.9.3 | 전체 |
 | Zod | `^3.24.1` | 3.25.76 | 계약과 검증 |
@@ -15,11 +16,11 @@
 | React | `^19.0.0` | 19.2.8 | `apps/web` |
 | drizzle-orm | `^0.38.3` | 0.38.4 | `packages/persistence` |
 | postgres | `^3.4.5` | 3.4.9 | `packages/persistence` |
+| werift | `0.29.4` | 0.29.4 | `packages/persistence` 의 `webrtc-library.ts` |
 | Vitest | `^2.1.8` | 2.1.9 | 테스트 |
 | Playwright | `^1.49.1` | 1.62.1 | `apps/web` 의 E2E 테스트 |
 
-`packages/server-core` 의 암호화와 해시는 Node.js에 들어 있는 `node:crypto` 를 씁니다. 이번 변경으로 새로
-받는 패키지는 없습니다.
+`packages/server-core` 의 암호화와 해시는 Node.js에 들어 있는 `node:crypto` 를 씁니다.
 
 ## 실행 프로파일
 
@@ -50,10 +51,10 @@ Node.js가 있어야 합니다. 메모리와 CPU 상한도 그 파일에 있으�
 ### 계획 중인 구성 요소의 조건
 
 - 데스크톱 Worker(`bwrap-desktop.ts`)는 호스트의 `/usr` 에 Node.js, Xvfb, Openbox, ffmpeg(libvpx 포함), xdotool이
-  있어야 합니다. 출구 프록시는 연결하지 않아 네트워크가 없습니다.
-- WebRTC 라이브러리는 `werift` 를 제안한 상태이고 아직 설치하지 않았습니다. 설치하기 전에 확인할 항목은
+  있어야 합니다. 서버 이미지에는 데비안 패키지로 들어 있습니다. 출구 프록시는 연결하지 않아 네트워크가 없습니다.
+- 데비안의 ffmpeg은 GPL로 빌드한 것입니다. 서버 이미지를 배포할 때는 이 라이선스의 고지와 소스 제공 의무를 확인합니다.
+- WebRTC 라이브러리는 `werift` 입니다. MIT 라이선스이고 설치 스크립트가 없습니다. 고른 이유와 확인한 내용은
   [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있습니다.
-
 - Chromium은 Playwright가 지정한 버전을 함께 씁니다. 둘 중 하나만 올리지 않습니다.
 - Xvfb, Openbox, AT-SPI는 배포판 패키지로 이미지에 넣습니다. 이미지를 다이제스트로 고정해 버전을 묶습니다.
 - 출구 프록시 프로그램은 정하지 않았습니다. 접속할 주소를 DNS로 확인한 뒤 사설 주소를 막을 수 있어야

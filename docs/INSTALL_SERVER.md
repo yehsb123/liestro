@@ -7,7 +7,7 @@ Docker로 띄우려면 [`DOCKER.md`](DOCKER.md)를 봅니다.
 
 ## 준비물
 
-- Node 20.12 이상(`/usr/bin/node`), pnpm, Postgres
+- Node 22 이상(`/usr/bin/node`), pnpm, Postgres
 - `bubblewrap`, `curl`, `ca-certificates`
 - cgroup v2를 쓰는 리눅스
 - 데스크톱을 쓰거나 격리 테스트를 전부 통과시키려면 `xvfb`, `openbox`, `ffmpeg`(libvpx 포함), `xdotool`
@@ -97,6 +97,57 @@ LIESTRO_CHROMIUM=/usr/lib/chromium/chromium
 - 브라우저가 닫히면 입력하던 글과 "브라우저를 닫을 때까지"만 유지되는 로그인은 사라집니다. 기한이 있는 로그인
   쿠키는 세션의 프로필에 남습니다.
 - 서버 두 개가 같은 `LIESTRO_STATE_DIR` 를 쓰면 안 됩니다. 한 프로필을 두 브라우저가 열어 망가질 수 있습니다.
+
+## 데스크톱 화면 보기
+
+준비물에 적은 `xvfb`, `openbox`, `ffmpeg`, `xdotool` 이 있으면 켜집니다. 서버는 시작할 때 데스크톱을 한 번 띄워
+보고, 실패하면 로그에 `watching a desktop is refused` 와 이유를 적고 이 기능 없이 시작합니다.
+
+화면과 입력은 웹 주소가 아니라 WebRTC로 폰과 서버 사이를 직접 오갑니다. 그래서 Caddy 같은 웹 프록시를 거치지 않고,
+서버는 연결마다 정해지지 않은 UDP 포트를 씁니다. 공개 STUN 서버는 쓰지 않습니다.
+
+| 폰의 위치 | 필요한 것 |
+|---|---|
+| 서버와 같은 사설망이고 UDP가 막혀 있지 않음 | 없음 |
+| 인터넷이나 휴대전화 망 | TURN 중계 서버 |
+| 서버를 Docker로 띄움 | TURN 중계 서버. 컨테이너의 주소는 다른 장비에서 닿지 않습니다 |
+
+### TURN 중계 서버
+
+공인 IP가 있는 장비에 직접 띄운 [coturn](https://github.com/coturn/coturn)을 씁니다. 아래 설정은 예시이고, 이
+저장소에서 실제 coturn과 연결해 본 적은 아직 없습니다.
+
+```bash
+# /etc/turnserver.conf
+realm=turn.example.com
+tls-listening-port=5349
+cert=/etc/turn/fullchain.pem
+pkey=/etc/turn/privkey.pem
+use-auth-secret
+static-auth-secret=<openssl rand -hex 32 로 만든 값>
+min-port=49152
+max-port=65535
+no-multicast-peers
+# 중계 서버를 거쳐 그 장비의 내부망에 접속하지 못하게 합니다
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+```
+
+coturn 장비의 방화벽에서 TCP 5349와 UDP 49152-65535를 엽니다. 그 장비가 NAT 뒤에 있으면 `external-ip` 도 적습니다.
+Liestro 서버의 `server.env` 에는 두 값을 함께 적고 다시 시작합니다. 하나만 적으면 서버가 시작하지 않습니다.
+
+```bash
+LIESTRO_TURN_URL=turns:turn.example.com:5349
+LIESTRO_TURN_SECRET=<static-auth-secret 과 같은 값>
+```
+
+- 인증서는 공인 기관에서 받은 것이어야 합니다. 서버와 폰이 모두 확인합니다.
+- `turns:` 는 TLS로 연결합니다. 뒤에 `?transport=udp` 를 붙이면 서버 쪽 라이브러리가 그 주소를 무시합니다.
+- 암호화하지 않는 `turn:turn.example.com:3478` 도 쓸 수 있습니다. 화면과 입력은 WebRTC가 따로 암호화하지만 중계
+  서버에 접속한다는 사실과 임시 사용자 이름은 드러납니다.
+- 비밀값은 폰에 보내지 않습니다. 폰은 70분 동안만 쓸 수 있는 사용자 이름과 비밀번호를 받습니다.
+- 중계 서버는 화면 내용을 볼 수 없지만 양쪽의 IP 주소와 접속 시각은 알 수 있습니다.
 
 ## Gmail 로그인
 

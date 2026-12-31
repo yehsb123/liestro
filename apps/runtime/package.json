@@ -11,20 +11,20 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@particle/contracts": "workspace:*",
-    "@particle/event-core": "workspace:*",
-    "@particle/event-bus": "workspace:*",
-    "@particle/world-model": "workspace:*",
-    "@particle/ui-registry": "workspace:*",
-    "@particle/morph-engine": "workspace:*",
-    "@particle/ui-protocol": "workspace:*",
-    "@particle/permission-engine": "workspace:*",
-    "@particle/runtime-core": "workspace:*",
-    "@particle/persistence": "workspace:*",
-    "@particle/intelligence": "workspace:*",
-    "@particle/observability": "workspace:*",
     "@fastify/websocket": "^11.0.2",
-    "fastify": "^5.2.0"
+    "@particle/contracts": "workspace:*",
+    "@particle/event-bus": "workspace:*",
+    "@particle/event-core": "workspace:*",
+    "@particle/intelligence": "workspace:*",
+    "@particle/morph-engine": "workspace:*",
+    "@particle/observability": "workspace:*",
+    "@particle/permission-engine": "workspace:*",
+    "@particle/persistence": "workspace:*",
+    "@particle/runtime-core": "workspace:*",
+    "@particle/ui-protocol": "workspace:*",
+    "@particle/ui-registry": "workspace:*",
+    "@particle/world-model": "workspace:*",
+    "fastify": "^5.12.10"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

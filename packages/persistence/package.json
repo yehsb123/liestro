@@ -5,19 +5,27 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
-  "exports": { ".": "./src/index.ts", "./server": "./src/server-store.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server-store.ts"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "server": "node --import tsx src/server-main.ts",
     "backup": "node --import tsx src/backup-main.ts",
     "test": "vitest run",
-    "test:integration": "vitest run --config vitest.integration.config.ts"
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration:webrtc": "vitest run --config vitest.integration.config.ts --outputFile.json=test-results/webrtc-integration.json src/integration/webrtc.itest.ts"
   },
   "dependencies": {
     "@particle/contracts": "workspace:*",
     "@particle/server-core": "workspace:*",
-    "drizzle-orm": "^0.38.3",
-    "postgres": "^3.4.5"
+    "drizzle-orm": "^0.45.4",
+    "postgres": "^3.4.5",
+    "werift": "0.29.4"
   },
-  "devDependencies": { "typescript": "^5.7.2", "vitest": "^2.1.8" }
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
 }

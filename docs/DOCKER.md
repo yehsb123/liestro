@@ -101,6 +101,18 @@ LIESTRO_PUBLIC_HOST=liestro.example
 LIESTRO_SPACE_HOST=spaces.example
 ```
 
+### 데스크톱 화면 보기
+
+서버 이미지에 필요한 프로그램(`xvfb`, `openbox`, `ffmpeg`, `xdotool`)이 들어 있습니다. 화면은 WebRTC로 가는데
+컨테이너의 주소는 다른 장비에서 닿지 않으므로, 폰에서 보려면 TURN 중계 서버가 있어야 합니다. `tls` 프로파일의
+Caddy는 이 연결을 중계하지 않습니다. 중계 서버를 [`INSTALL_SERVER.md`](INSTALL_SERVER.md#turn-중계-서버)대로 띄우고
+`.env` 에 적습니다.
+
+```bash
+LIESTRO_TURN_URL=turns:turn.example.com:5349
+LIESTRO_TURN_SECRET=<coturn의 static-auth-secret>
+```
+
 ## 볼륨과 백업
 
 | 볼륨 | 내용 |

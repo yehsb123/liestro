@@ -289,7 +289,7 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 | 장기 기억 파일, 사람·그룹 기억 | 예 | 예 | 예 | `memory-tool.ts`. 같은 사람의 세션끼리 기억을 공유 |
 | 파일·문서 생성과 보관 | 예 | 예 | 예 | `workspace-tools.ts`. 글 파일만 가능 |
 | 서버 브라우저, 로그인 세션 분리 | 일부 | 예 | 아니요 | `chromium-browser.ts`, `cdp-browser.ts`, `bwrap-browser.ts`, `kept-browsers.ts`. bubblewrap에서만 가능. 여러 작업에 걸친 로그인을 위해 브라우저를 10분 동안 남겨 둠. 실제 Chromium으로 페이지 열기, 읽기, 허용하지 않은 주소 차단을 확인했고 로그인은 확인하지 않음 |
-| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 예 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `desktop-setup.ts`, `phone-page.ts`. WebRTC 라이브러리가 없어 아직 볼 수 없음. 데스크톱은 빈 화면이고 네트워크가 없음. Worker가 화면을 만들고 입력을 받는 것까지 확인함 |
+| 가상 데스크톱 화면 공유(WebRTC)와 입력 | 일부 | 예 | 아니요 | `desktop-share.ts`, `desktop-peer.ts`, `desktop-network.ts`, `bwrap-desktop.ts`, `desktop-setup.ts`, `phone-page.ts`, `packages/persistence/src/webrtc-library.ts`. 데스크톱은 빈 화면이고 네트워크가 없음. Worker가 화면을 만들고 입력을 받는 것과, 한 프로세스 안에서 WebRTC 양쪽을 연결하는 것까지 따로 확인함. 실제 폰이나 브라우저로 본 적은 없음 |
 | 코딩 에이전트 실행과 검증 | 일부 | 예 | 아니요 | `coding-runs.ts`. 파일 쓰기, 문법 검사, 격리된 Worker에서 실행, 최대 3회 시도의 상태 관리. 문법 검사는 JavaScript와 JSON만, 실행은 `main.mjs`, `main.js`, `main.cjs` 만. 격리된 Worker를 만들 수 없는 장비에서는 실행을 거절. 정해진 답을 주는 시험용 모델로만 확인함 |
 | 브라우저에서 목표까지 진행하고 판단 | 일부 | 예 | 아니요 | `judge.ts`, `screen-runs.ts`. 페이지마다 사용자가 판단을 시키고, 조작은 매번 승인. 데스크톱에는 없음. Skydive는 연결할 파일만 있음. 정해진 답을 주는 시험용 모델로만 확인함 |
 | 서브에이전트 병렬 작업 | 예 | 예 | 아니요 | `agents.ts`, `task-pump.ts`. 모의 모델로만 확인함 |
@@ -332,7 +332,7 @@ Liestro은 여러 AI 모델과 에이전트에게 일을 맡기고 관리하는 
 |---|---|
 | 실제 모델, 폰, 푸시 서비스로 확인 | 채팅 스트리밍, 서브에이전트, 코딩 에이전트, 폰 잠금 확인, 예약 작업과 알림 |
 | 실제 계정으로 확인 | 외부 연결, Gmail 로그인, 서버 브라우저의 로그인 |
-| 라이브러리 확인과 설치 후 `webrtc-library.ts` 작성 | 데스크톱 화면 공유. 확인할 항목은 [ADR 0019](adr/0019-desktop-workers-and-the-webrtc-library.md)에 있음 |
+| UDP를 보낼 수 있는 장비에서 `pnpm test:integration:webrtc`, 이어서 실제 폰과 TURN 중계 서버로 확인 | 데스크톱 화면 공유. 설정은 [`INSTALL_SERVER.md`](INSTALL_SERVER.md#데스크톱-화면-보기)에 있음 |
 
 코드를 고친 뒤에는 `pnpm typecheck`, `pnpm test:docker`, `pnpm test:docker --isolation` 순서로 확인합니다. 앞 단계가
 실패하면 뒤 단계의 결과는 근거로 쓰지 않습니다.

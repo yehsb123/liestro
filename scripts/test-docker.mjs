@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
  * packages/server-core uses Unix sockets, directory fsync and bubblewrap, so its tests fail on
  * Windows and macOS for reasons that say nothing about the code. This runs them on Linux.
  *
- *   pnpm test:docker              unit tests of server-core and persistence
+ *   pnpm test:docker              unit tests of server-core and persistence, and WebRTC over real UDP
  *   pnpm test:docker --isolation  server-core against real bubblewrap workers
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -32,7 +32,7 @@ const files = listed.stdout
 
 const install = "corepack enable && pnpm install --frozen-lockfile --reporter=append-only";
 const unit = `${install} >/tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }
-pnpm --filter @particle/server-core test && pnpm --filter @particle/persistence test`;
+pnpm --filter @particle/server-core test && pnpm --filter @particle/persistence test && pnpm test:integration:webrtc`;
 
 // The kernel refuses child groups with limits while a process sits in the top group, so every
 // process moves down one level first. The server image does the same in container.ts.

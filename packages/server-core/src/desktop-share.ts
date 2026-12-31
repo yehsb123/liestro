@@ -63,7 +63,8 @@ export const DESKTOP_VIDEO: DesktopVideo = { maxWidth: 1_920, maxHeight: 1_080, 
 /**
  * One viewer's connection to a virtual desktop. Whatever implements it runs next to the desktop's
  * worker, sends its screen as video and types what `input` is given. `RtcDesktopScreens` makes them, with
- * the screens of `BwrapDesktopWorkers`. It still needs a WebRTC library, which is not a dependency here.
+ * the screens of `BwrapDesktopWorkers`. The WebRTC library is handed in as an `RtcLibrary` and is no
+ * dependency here.
  */
 export interface DesktopPeer {
   /**

@@ -1,6 +1,6 @@
 # ADR 0020: Coding runs, and the one place for a WebRTC library
 
-- Status: Accepted. Run with the mock model only (see `docs/STATUS.md`). The library is still not added
+- Status: Accepted. Run with the mock model only (see `docs/STATUS.md`). The library was added on 2026-12-30, see ADR 0019
 - Date: 2026-12-25
 - Changes: ADR 0019, whose step 4 is done except for the library itself
 
@@ -24,13 +24,13 @@
 
 - `openDesktops` takes an `RtcLibrary`, which is `makeTrack` and `createPeer`, tries one desktop, and gives the
   screens and the list of workers the reconciler has to leave alone. `server-main.ts` uses it.
-- `packages/persistence/src/webrtc-library.ts` is the only file that changes when there is a library.
-- **`werift` was not added, and no adapter was written.** The npm registry and GitHub could not be read, and
-  pnpm could not be run. What ADR 0019 says about it is still from memory, and none of its questions is answered.
+- `packages/persistence/src/webrtc-library.ts` is the only file that knows which library it is.
+- **`werift` was not added with this decision,** because the npm registry could not be read and pnpm could not be
+  run. It has been since, and ADR 0019 has the answers to its questions.
 
 ## Consequences
 
-- Watching a desktop is still refused, now with the reason in the server's log when it starts.
+- Where no desktop can be started, watching one is refused and the reason is in the server's log when it starts.
 - At autonomy level 2 every file of a run is an approval of its own. From level 3 only the check is.
 - To run code: the tests of `pnpm test:integration:bwrap` pass, the owner changes rule 1, and then `code.run`
   gets a tool of its own. A run would get a stage after `checking`.

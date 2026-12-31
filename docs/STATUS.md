@@ -2,13 +2,38 @@
 
 Updated at the end of each phase.
 
+## The WebRTC library is in (2026-12-30): see ADR 0019
+
+This replaces every note below that says the library is missing. **Nobody has watched a desktop yet.**
+
+- Written in `@particle/persistence`: the adapter for `werift@0.29.4` in `webrtc-library.ts` with 6 unit tests, and
+  `integration/webrtc.itest.ts`, which does the main one of them over real UDP (`pnpm test:integration:webrtc`).
+  `pnpm test:docker` runs it too.
+- Changed: Node 22 is the oldest allowed, the server's image has Xvfb, Openbox, ffmpeg and xdotool, and
+  `docs/INSTALL_SERVER.md` says when a TURN relay is needed and how to set up coturn.
+- Passed on Node 24: the typecheck of all 25 packages, 530 unit tests of `server-core` and 2,159 of the other 24.
+  7 were skipped, which need Postgres, Kafka or a model's key.
+- **Failed on this machine, and not passed anywhere yet: `webrtc.itest.ts`.** The kernel refuses every UDP datagram to
+  the machine's own address (`send EPERM`), with plain sockets as well, which its first test shows. The desktop test
+  of `server-core` failed as before, because bubblewrap may not start a worker here (`Failed RTM_NEWADDR`).
+- Not tried, because there is no Docker here: building the server's image, `pnpm test:docker` and a run on Node 22.
+  Also not tried: a phone or browser as the viewer, and a real coturn.
+
+To do on a machine with Docker:
+
+```bash
+docker compose --profile server build server
+pnpm test:docker
+pnpm test:docker --isolation
+```
+
 ## Two lines of work brought together (2026-12-28)
 
 `9b2c679` was written on a copy from before PR 1 and took the fixes, tests and documents of that PR back. Both are in
 the code again. Run with Docker Desktop on Windows 11:
 
 - A WebRTC library can connect here: `scripts/webrtc-loopback-test.mjs` with `werift@0.29.4` opens a data channel and
-  passes a message in `node:22-bookworm-slim`. The library is still not a dependency, and no adapter is written.
+  passes a message in `node:22-bookworm-slim`. It was not a dependency at that time.
 - Code a model wrote ran in a real worker (`pnpm test:docker --isolation`): no network, no credentials, no file of the
   host. The 14 failures recorded below came from the machine they ran on.
 - On the phone page in desktop Chrome, with a stand-in for the model that gives fixed answers: a coding run that

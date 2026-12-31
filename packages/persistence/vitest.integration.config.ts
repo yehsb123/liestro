@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 /**
  * Needs a working Docker, and fails without one: nothing in these files is ever skipped. They are
  * named `*.itest.ts` so that the plain `test` script, which has to work offline, leaves them out.
+ * Only `webrtc.itest.ts` needs no Docker, so `test:integration:webrtc` runs it alone.
  */
 export default defineConfig({
   test: {

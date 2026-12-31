@@ -68,7 +68,7 @@ Internal packages ship raw TypeScript (no build step) and are consumed via
 
 ## Conventions
 
-- Package manager is **pnpm** (workspaces). Node >= 20.
+- Package manager is **pnpm** (workspaces). Node >= 22.
 - TypeScript strict, `noUncheckedIndexedAccess` on.
 - Record significant architectural changes as ADRs in `docs/adr/`.
 - Keep each phase runnable. Update `docs/STATUS.md` at the end of each phase.
